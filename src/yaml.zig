@@ -1,0 +1,687 @@
+//! YAML subset parser for zprov configuration files (docs/SPEC.md §8).
+//!
+//! Supported: block mappings and sequences, plain scalars, comments and
+//! multiple documents separated by `---`. Every node carries its source
+//! position so later stages can report `line:col` errors.
+//!
+//! Scalars are kept as text: interpreting `true`, numbers or modes is left to
+//! the schema layer, which avoids YAML 1.1 surprises (`no` becoming false).
+//! Only `~`, `null` and empty values become `.null`.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+pub const Pos = struct {
+    line: usize,
+    col: usize,
+};
+
+pub const Style = enum { plain, single_quoted, double_quoted, literal, folded };
+
+pub const Scalar = struct {
+    text: []const u8,
+    style: Style,
+};
+
+pub const Entry = struct {
+    key: []const u8,
+    key_pos: Pos,
+    value: Node,
+};
+
+pub const Node = struct {
+    pos: Pos,
+    value: Value,
+
+    pub const Value = union(enum) {
+        null,
+        scalar: Scalar,
+        seq: []const Node,
+        map: []const Entry,
+    };
+};
+
+pub const Diagnostic = struct {
+    pos: Pos = .{ .line = 0, .col = 0 },
+    message: []const u8 = "",
+};
+
+pub const Error = error{Syntax} || Allocator.Error;
+
+/// Maximum nesting of collections, to keep recursion bounded.
+pub const max_depth = 64;
+
+/// Parse every document in `source`. All returned memory belongs to `arena`;
+/// scalar text may also point into `source`.
+pub fn parse(arena: Allocator, source: []const u8, diag: *Diagnostic) Error![]const Node {
+    var src = source;
+    if (std.mem.startsWith(u8, src, "\xEF\xBB\xBF")) src = src[3..];
+    if (std.mem.find(u8, src, "\r\n") != null) {
+        src = try std.mem.replaceOwned(u8, arena, src, "\r\n", "\n");
+    }
+    var p: Parser = .{ .arena = arena, .src = src, .diag = diag };
+    return p.parseStream();
+}
+
+fn isBlank(c: u8) bool {
+    return c == ' ' or c == '\t';
+}
+
+fn isNull(text: []const u8) bool {
+    const names = [_][]const u8{ "~", "null", "Null", "NULL" };
+    for (names) |n| if (std.mem.eql(u8, text, n)) return true;
+    return false;
+}
+
+/// Characters that cannot start a plain key.
+fn isIndicator(c: u8) bool {
+    return switch (c) {
+        '[', ']', '{', '}', ',', '&', '*', '!', '|', '>', '%', '@', '`', '"', '\'' => true,
+        else => false,
+    };
+}
+
+/// `---` or `...` at column 1, followed by whitespace or end of input.
+fn isMarker(rest: []const u8, marker: []const u8) bool {
+    if (!std.mem.startsWith(u8, rest, marker)) return false;
+    if (rest.len == marker.len) return true;
+    return switch (rest[marker.len]) {
+        ' ', '\t', '\n' => true,
+        else => false,
+    };
+}
+
+const Line = struct {
+    kind: enum { content, eof, doc_start, doc_end },
+    indent: usize,
+};
+
+const Parser = struct {
+    arena: Allocator,
+    src: []const u8,
+    diag: *Diagnostic,
+    i: usize = 0,
+    line: usize = 1,
+    line_start: usize = 0,
+    depth: usize = 0,
+
+    fn pos(p: *const Parser) Pos {
+        return .{ .line = p.line, .col = p.i - p.line_start + 1 };
+    }
+
+    fn failAt(p: *Parser, at: Pos, comptime fmt: []const u8, args: anytype) Error {
+        const message = std.fmt.allocPrint(p.arena, fmt, args) catch |err| return err;
+        p.diag.* = .{ .pos = at, .message = message };
+        return error.Syntax;
+    }
+
+    fn fail(p: *Parser, comptime fmt: []const u8, args: anytype) Error {
+        return p.failAt(p.pos(), fmt, args);
+    }
+
+    fn peek(p: *const Parser) ?u8 {
+        return if (p.i < p.src.len) p.src[p.i] else null;
+    }
+
+    /// Whether the byte at `offset` from the cursor is whitespace or the end.
+    fn isWsAt(p: *const Parser, offset: usize) bool {
+        const j = p.i + offset;
+        if (j >= p.src.len) return true;
+        return switch (p.src[j]) {
+            ' ', '\t', '\n' => true,
+            else => false,
+        };
+    }
+
+    fn isSeqIndicator(p: *const Parser) bool {
+        return p.peek() == '-' and p.isWsAt(1);
+    }
+
+    fn newline(p: *Parser) void {
+        std.debug.assert(p.src[p.i] == '\n');
+        p.i += 1;
+        p.line += 1;
+        p.line_start = p.i;
+    }
+
+    fn skipInlineSpace(p: *Parser) void {
+        while (p.peek()) |c| {
+            if (!isBlank(c)) break;
+            p.i += 1;
+        }
+    }
+
+    fn skipToLineEnd(p: *Parser) void {
+        while (p.peek()) |c| {
+            if (c == '\n') break;
+            p.i += 1;
+        }
+    }
+
+    /// After skipping spaces: end of line, end of input or a comment.
+    fn atValueEnd(p: *const Parser) bool {
+        const c = p.peek() orelse return true;
+        return c == '\n' or c == '#';
+    }
+
+    /// Consume trailing spaces, an optional comment and the newline.
+    fn expectLineEnd(p: *Parser) Error!void {
+        p.skipInlineSpace();
+        if (p.peek() == '#') p.skipToLineEnd();
+        const c = p.peek() orelse return;
+        if (c != '\n') return p.fail("unexpected '{c}', expected end of line", .{c});
+        p.newline();
+    }
+
+    /// Skip blank and comment-only lines. Must be called at a line start.
+    fn skipBlankLines(p: *Parser) void {
+        while (p.i < p.src.len) {
+            var j = p.i;
+            while (j < p.src.len and isBlank(p.src[j])) j += 1;
+            p.i = j;
+            if (j == p.src.len) return;
+            switch (p.src[j]) {
+                '\n' => p.newline(),
+                '#' => {
+                    p.skipToLineEnd();
+                    if (p.i < p.src.len) p.newline();
+                },
+                else => {
+                    p.i = p.line_start;
+                    return;
+                },
+            }
+        }
+    }
+
+    /// Inspect the next non-blank line. Leaves the cursor at its start.
+    fn nextLine(p: *Parser) Error!Line {
+        p.skipBlankLines();
+        if (p.i >= p.src.len) return .{ .kind = .eof, .indent = 0 };
+        var j = p.i;
+        while (j < p.src.len and p.src[j] == ' ') j += 1;
+        const indent = j - p.i;
+        if (j < p.src.len and p.src[j] == '\t')
+            return p.failAt(.{ .line = p.line, .col = indent + 1 }, "tabs are not allowed for indentation", .{});
+        if (indent == 0) {
+            const rest = p.src[p.i..];
+            if (isMarker(rest, "---")) return .{ .kind = .doc_start, .indent = 0 };
+            if (isMarker(rest, "...")) return .{ .kind = .doc_end, .indent = 0 };
+        }
+        return .{ .kind = .content, .indent = indent };
+    }
+
+    fn failIndent(p: *Parser, line: Line) Error {
+        return p.failAt(.{ .line = p.line, .col = line.indent + 1 }, "unexpected indentation", .{});
+    }
+
+    fn enter(p: *Parser) Error!void {
+        if (p.depth >= max_depth) return p.fail("nesting is deeper than {d} levels", .{max_depth});
+        p.depth += 1;
+    }
+
+    fn parseStream(p: *Parser) Error![]const Node {
+        var docs: std.ArrayList(Node) = .empty;
+        var line = try p.nextLine();
+        while (true) switch (line.kind) {
+            .eof => break,
+            .doc_end => {
+                p.i += 3;
+                try p.expectLineEnd();
+                line = try p.nextLine();
+            },
+            .doc_start, .content => {
+                const start = p.pos();
+                if (line.kind == .doc_start) {
+                    p.i += 3;
+                    try p.expectLineEnd();
+                }
+                try docs.append(p.arena, try p.parseBlockNode(0, start));
+                line = try p.nextLine();
+                if (line.kind == .content)
+                    return p.failAt(.{ .line = p.line, .col = line.indent + 1 }, "unexpected content; separate documents with '---'", .{});
+            },
+        };
+        return docs.toOwnedSlice(p.arena);
+    }
+
+    /// Parse a block node indented by at least `min_indent`, or return null
+    /// (positioned at `empty_pos`) when the next line belongs to a parent.
+    fn parseBlockNode(p: *Parser, min_indent: usize, empty_pos: Pos) Error!Node {
+        const line = try p.nextLine();
+        if (line.kind != .content or line.indent < min_indent) return .{ .pos = empty_pos, .value = .null };
+        p.i += line.indent;
+        return p.parseBlockContent(line.indent);
+    }
+
+    /// Cursor is on the first character of a node starting at column `ind`.
+    fn parseBlockContent(p: *Parser, ind: usize) Error!Node {
+        if (p.isSeqIndicator()) return p.parseBlockSeq(ind);
+        if (try p.looksLikeKey()) return p.parseBlockMap(ind);
+        return p.parseInlineValue();
+    }
+
+    fn looksLikeKey(p: *Parser) Error!bool {
+        const saved = .{ p.i, p.line, p.line_start };
+        defer p.i, p.line, p.line_start = saved;
+        const key = p.readKey() catch |err| switch (err) {
+            error.Syntax => return false,
+            error.OutOfMemory => return err,
+        };
+        return key != null;
+    }
+
+    /// If the line continues with `key:`, consume it and return the key.
+    fn readKey(p: *Parser) Error!?[]const u8 {
+        const c = p.peek() orelse return null;
+        if (isIndicator(c)) return null;
+        var j = p.i;
+        while (j < p.src.len) : (j += 1) {
+            switch (p.src[j]) {
+                '\n' => return null,
+                '#' => if (j > p.i and isBlank(p.src[j - 1])) return null,
+                ':' => if (j + 1 == p.src.len or isBlank(p.src[j + 1]) or p.src[j + 1] == '\n') {
+                    const key = std.mem.trimEnd(u8, p.src[p.i..j], " \t");
+                    p.i = j + 1;
+                    return key;
+                },
+                else => {},
+            }
+        }
+        return null;
+    }
+
+    fn parseBlockSeq(p: *Parser, ind: usize) Error!Node {
+        try p.enter();
+        defer p.depth -= 1;
+        const start = p.pos();
+        var items: std.ArrayList(Node) = .empty;
+        while (true) {
+            const dash = p.pos();
+            p.i += 1;
+            try items.append(p.arena, try p.parseSeqItem(ind, dash));
+            const line = try p.nextLine();
+            if (line.kind != .content or line.indent < ind) break;
+            if (line.indent > ind) return p.failIndent(line);
+            p.i += ind;
+            if (!p.isSeqIndicator()) {
+                // A sibling key of a parent mapping (`key:\n- a\nother: b`).
+                p.i -= ind;
+                break;
+            }
+        }
+        return .{ .pos = start, .value = .{ .seq = try items.toOwnedSlice(p.arena) } };
+    }
+
+    fn parseSeqItem(p: *Parser, ind: usize, dash: Pos) Error!Node {
+        p.skipInlineSpace();
+        if (p.atValueEnd()) {
+            try p.expectLineEnd();
+            return p.parseBlockNode(ind + 1, dash);
+        }
+        // Compact form: `- key: value` or `- - nested`, indented at this column.
+        return p.parseBlockContent(p.i - p.line_start);
+    }
+
+    fn parseBlockMap(p: *Parser, ind: usize) Error!Node {
+        try p.enter();
+        defer p.depth -= 1;
+        const start = p.pos();
+        var entries: std.ArrayList(Entry) = .empty;
+        while (true) {
+            const key_pos = p.pos();
+            const key = (try p.readKey()) orelse return p.fail("expected 'key: value'", .{});
+            if (key.len == 0) return p.failAt(key_pos, "empty mapping key", .{});
+            for (entries.items) |e| {
+                if (std.mem.eql(u8, e.key, key)) return p.failAt(key_pos, "duplicate key '{s}'", .{key});
+            }
+            const value = try p.parseMapValue(ind, key_pos);
+            try entries.append(p.arena, .{ .key = key, .key_pos = key_pos, .value = value });
+            const line = try p.nextLine();
+            if (line.kind != .content or line.indent < ind) break;
+            if (line.indent > ind) return p.failIndent(line);
+            p.i += ind;
+            if (p.isSeqIndicator()) return p.fail("expected 'key: value', found a sequence item", .{});
+        }
+        return .{ .pos = start, .value = .{ .map = try entries.toOwnedSlice(p.arena) } };
+    }
+
+    fn parseMapValue(p: *Parser, ind: usize, key_pos: Pos) Error!Node {
+        p.skipInlineSpace();
+        if (!p.atValueEnd()) {
+            if (p.isSeqIndicator()) return p.fail("a sequence cannot start on the same line as its key", .{});
+            return p.parseInlineValue();
+        }
+        try p.expectLineEnd();
+        const line = try p.nextLine();
+        if (line.kind == .content) {
+            if (line.indent > ind) {
+                p.i += line.indent;
+                return p.parseBlockContent(line.indent);
+            }
+            if (line.indent == ind) {
+                // Sequences may sit at the key's indentation.
+                p.i += ind;
+                if (p.isSeqIndicator()) return p.parseBlockSeq(ind);
+                p.i -= ind;
+            }
+        }
+        return .{ .pos = key_pos, .value = .null };
+    }
+
+    /// A value that fits on the current line.
+    fn parseInlineValue(p: *Parser) Error!Node {
+        const c = p.peek().?;
+        switch (c) {
+            '&' => return p.fail("anchors ('&') are not supported", .{}),
+            '*' => return p.fail("aliases ('*') are not supported", .{}),
+            '!' => return p.fail("tags ('!') are not supported", .{}),
+            '%' => return p.fail("directives ('%') are not supported", .{}),
+            '@', '`' => return p.fail("'{c}' is reserved and cannot start a value", .{c}),
+            ']', '}', ',' => return p.fail("unexpected '{c}'", .{c}),
+            '"', '\'' => return p.fail("quoted strings are not supported yet", .{}),
+            '[', '{' => return p.fail("flow collections are not supported yet", .{}),
+            '|', '>' => return p.fail("block scalars are not supported yet", .{}),
+            '?' => if (p.isWsAt(1)) return p.fail("complex keys ('? ') are not supported", .{}),
+            else => {},
+        }
+        return p.parsePlain();
+    }
+
+    fn parsePlain(p: *Parser) Error!Node {
+        const start = p.pos();
+        const begin = p.i;
+        var end = p.i;
+        while (p.peek()) |ch| {
+            switch (ch) {
+                '\n' => break,
+                '#' => if (isBlank(p.src[p.i - 1])) break,
+                ':' => if (p.isWsAt(1)) return p.fail("unexpected ': ' in a plain value; quote the value", .{}),
+                else => {},
+            }
+            p.i += 1;
+            if (!isBlank(ch)) end = p.i;
+        }
+        p.i = end;
+        try p.expectLineEnd();
+        const text = p.src[begin..end];
+        if (isNull(text)) return .{ .pos = start, .value = .null };
+        return .{ .pos = start, .value = .{ .scalar = .{ .text = text, .style = .plain } } };
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Tests
+
+const testing = std.testing;
+
+/// Compact, unambiguous rendering used by tests: `{k:v}`, `[a,b]`, `"s"`, `~`.
+fn dump(node: Node, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    switch (node.value) {
+        .null => try w.writeAll("~"),
+        .scalar => |s| {
+            try w.writeByte('"');
+            for (s.text) |c| switch (c) {
+                '\n' => try w.writeAll("\\n"),
+                '"' => try w.writeAll("\\\""),
+                '\\' => try w.writeAll("\\\\"),
+                else => try w.writeByte(c),
+            };
+            try w.writeByte('"');
+        },
+        .seq => |items| {
+            try w.writeByte('[');
+            for (items, 0..) |item, k| {
+                if (k > 0) try w.writeByte(',');
+                try dump(item, w);
+            }
+            try w.writeByte(']');
+        },
+        .map => |entries| {
+            try w.writeByte('{');
+            for (entries, 0..) |e, k| {
+                if (k > 0) try w.writeByte(',');
+                try w.print("{s}:", .{e.key});
+                try dump(e.value, w);
+            }
+            try w.writeByte('}');
+        },
+    }
+}
+
+/// Parse `src` and compare its documents, rendered by `dump` and joined by
+/// ` --- `, with `expected`.
+fn expectYaml(src: []const u8, expected: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const docs = parse(arena.allocator(), src, &diag) catch |err| {
+        std.debug.print("unexpected {t} at {d}:{d}: {s}\n", .{ err, diag.pos.line, diag.pos.col, diag.message });
+        return err;
+    };
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    for (docs, 0..) |doc, k| {
+        if (k > 0) try out.writer.writeAll(" --- ");
+        try dump(doc, &out.writer);
+    }
+    try testing.expectEqualStrings(expected, out.written());
+}
+
+fn expectSyntax(src: []const u8, line: usize, col: usize, message: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.Syntax, parse(arena.allocator(), src, &diag));
+    try testing.expectEqualStrings(message, diag.message);
+    try testing.expectEqual(Pos{ .line = line, .col = col }, diag.pos);
+}
+
+test "empty input and comments have no documents" {
+    try expectYaml("", "");
+    try expectYaml("\n\n  \n", "");
+    try expectYaml("# just a comment\n  # another\n", "");
+}
+
+test "plain scalar document" {
+    try expectYaml("hello world", "\"hello world\"");
+    try expectYaml("  hello  # comment\n", "\"hello\"");
+    try expectYaml("a#b", "\"a#b\"");
+    try expectYaml("http://example.com:8080/x", "\"http://example.com:8080/x\"");
+}
+
+test "nulls" {
+    try expectYaml("~", "~");
+    try expectYaml("a:\nb: ~\nc: null\nd: Null\ne: NULL\nf: nil\n", "{a:~,b:~,c:~,d:~,e:~,f:\"nil\"}");
+}
+
+test "block mapping" {
+    try expectYaml(
+        \\profile: default
+        \\description: Base setup   # trailing comment
+        \\mode: 0644
+        \\enabled: true
+    , "{profile:\"default\",description:\"Base setup\",mode:\"0644\",enabled:\"true\"}");
+}
+
+test "nested mappings" {
+    try expectYaml(
+        \\install:
+        \\  linux.apt: docker.io
+        \\  macos.brew: podman
+        \\
+        \\  # a comment between entries
+        \\  default: docker
+        \\other: x
+    , "{install:{linux.apt:\"docker.io\",macos.brew:\"podman\",default:\"docker\"},other:\"x\"}");
+}
+
+test "block sequences" {
+    try expectYaml("- a\n- b\n-   c  \n", "[\"a\",\"b\",\"c\"]");
+    try expectYaml("-\n- x\n-\n", "[~,\"x\",~]");
+    try expectYaml("- - a\n  - b\n- c\n", "[[\"a\",\"b\"],\"c\"]");
+    try expectYaml("-\n  - a\n", "[[\"a\"]]");
+}
+
+test "sequence of mappings (compact form)" {
+    try expectYaml(
+        \\actions:
+        \\  - install: git
+        \\    id: git
+        \\  -
+        \\    file: x
+        \\  - run: echo hi
+    , "{actions:[{install:\"git\",id:\"git\"},{file:\"x\"},{run:\"echo hi\"}]}");
+}
+
+test "sequence at the same indentation as its key" {
+    try expectYaml(
+        \\install:
+        \\- git
+        \\- curl
+        \\uninstall:
+        \\- nano
+    , "{install:[\"git\",\"curl\"],uninstall:[\"nano\"]}");
+}
+
+test "value on the following line" {
+    try expectYaml("a:\n  b\n", "{a:\"b\"}");
+}
+
+test "multiple documents" {
+    try expectYaml(
+        \\a: 1
+        \\---
+        \\profile: pro
+        \\--- # comment
+        \\- x
+        \\...
+        \\---
+    , "{a:\"1\"} --- {profile:\"pro\"} --- [\"x\"] --- ~");
+    try expectYaml("---\na: 1\n", "{a:\"1\"}");
+    try expectYaml("---a: 1\n", "{---a:\"1\"}");
+}
+
+test "CRLF line endings and BOM" {
+    try expectYaml("\xEF\xBB\xBFa: 1\r\nb:\r\n  - x\r\n", "{a:\"1\",b:[\"x\"]}");
+}
+
+test "positions" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const docs = try parse(arena.allocator(),
+        \\a:
+        \\  - x
+        \\  - y: 1
+    , &diag);
+    const root = docs[0];
+    try testing.expectEqual(Pos{ .line = 1, .col = 1 }, root.pos);
+    const entry = root.value.map[0];
+    try testing.expectEqual(Pos{ .line = 1, .col = 1 }, entry.key_pos);
+    try testing.expectEqual(Pos{ .line = 2, .col = 3 }, entry.value.pos);
+    const items = entry.value.value.seq;
+    try testing.expectEqual(Pos{ .line = 2, .col = 5 }, items[0].pos);
+    try testing.expectEqual(Pos{ .line = 3, .col = 5 }, items[1].pos);
+    try testing.expectEqual(Pos{ .line = 3, .col = 8 }, items[1].value.map[0].value.pos);
+}
+
+test "indentation errors" {
+    try expectSyntax("a: 1\n  b: 2\n", 2, 3, "unexpected indentation");
+    try expectSyntax("a:\n    b: 1\n  c: 2\n", 3, 3, "unexpected indentation");
+    try expectSyntax("- a\n  - b\n", 2, 3, "unexpected indentation");
+    try expectSyntax("a:\n\tb: 1\n", 2, 1, "tabs are not allowed for indentation");
+    try expectSyntax("a: 1\n- b\n", 2, 1, "expected 'key: value', found a sequence item");
+}
+
+test "mapping errors" {
+    try expectSyntax("a: 1\na: 2\n", 2, 1, "duplicate key 'a'");
+    try expectSyntax("a: b: c\n", 1, 5, "unexpected ': ' in a plain value; quote the value");
+    try expectSyntax(": x\n", 1, 1, "empty mapping key");
+    try expectSyntax("a: - b\n", 1, 4, "a sequence cannot start on the same line as its key");
+    try expectSyntax("a: 1\nplain\n", 2, 1, "expected 'key: value'");
+    try expectSyntax("x\ny\n", 2, 1, "unexpected content; separate documents with '---'");
+}
+
+test "unsupported features are reported" {
+    try expectSyntax("a: &x 1\n", 1, 4, "anchors ('&') are not supported");
+    try expectSyntax("a: *x\n", 1, 4, "aliases ('*') are not supported");
+    try expectSyntax("a: !!str 1\n", 1, 4, "tags ('!') are not supported");
+    try expectSyntax("%YAML 1.2\n", 1, 1, "directives ('%') are not supported");
+    try expectSyntax("? a\n", 1, 1, "complex keys ('? ') are not supported");
+    try expectSyntax("--- x\n", 1, 5, "unexpected 'x', expected end of line");
+}
+
+test "nesting depth is bounded" {
+    var buf: [2 * (max_depth + 1) + 1]u8 = undefined;
+    for (0..max_depth + 1) |k| @memcpy(buf[2 * k ..][0..2], "- ");
+    buf[buf.len - 1] = 'x';
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    try testing.expectError(error.Syntax, parse(arena.allocator(), &buf, &diag));
+    try testing.expectEqualStrings("nesting is deeper than 64 levels", diag.message);
+}
+
+/// Parse arbitrary input and check the result is well-formed either way.
+fn checkParse(src: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    const lines = std.mem.countScalar(u8, src, '\n') + 1;
+    const docs = parse(arena.allocator(), src, &diag) catch |err| switch (err) {
+        error.Syntax => {
+            try testing.expect(diag.message.len > 0);
+            try testing.expect(diag.pos.line >= 1 and diag.pos.line <= lines);
+            try testing.expect(diag.pos.col >= 1);
+            return;
+        },
+        error.OutOfMemory => return err,
+    };
+    for (docs) |doc| try checkNode(doc, lines, 0);
+}
+
+fn checkNode(node: Node, lines: usize, depth: usize) !void {
+    try testing.expect(depth <= max_depth);
+    try testing.expect(node.pos.line >= 1 and node.pos.line <= lines and node.pos.col >= 1);
+    switch (node.value) {
+        .null => {},
+        .scalar => |s| try testing.expect(s.text.len > 0 or s.style != .plain),
+        .seq => |items| for (items) |item| try checkNode(item, lines, depth + 1),
+        .map => |entries| for (entries, 0..) |e, k| {
+            try testing.expect(e.key.len > 0);
+            for (entries[0..k]) |prev| try testing.expect(!std.mem.eql(u8, prev.key, e.key));
+            try checkNode(e.value, lines, depth + 1);
+        },
+    }
+}
+
+test "fuzz: raw bytes" {
+    try testing.fuzz({}, fuzzRaw, .{});
+}
+
+fn fuzzRaw(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [512]u8 = undefined;
+    try checkParse(buf[0..smith.slice(&buf)]);
+}
+
+test "fuzz: YAML-like token soup" {
+    try testing.fuzz({}, fuzzTokens, .{});
+}
+
+/// Inputs assembled from YAML fragments so the fuzzer reaches deep structure.
+fn fuzzTokens(_: void, smith: *testing.Smith) anyerror!void {
+    const vocab = [_][]const u8{
+        "a",    "b",   ":",    ": ",           "- ", "-",  " ",    "  ",     "\n",    "\n  ",
+        "#c",   " #c", "---",  "...",          "~",  "\t", "\r\n", "x: y\n", "- z\n", "  - w\n",
+        "k:\n", "\"",  "'",    "[",            "{",  "|",  ">",    "&a",     "*a",    "!t",
+        "?",    "? ",  "null", "\xEF\xBB\xBF", "%",  "@",  ",",
+    };
+    var buf: [512]u8 = undefined;
+    var len: usize = 0;
+    while (!smith.eos()) {
+        const tok = vocab[smith.index(vocab.len)];
+        if (len + tok.len > buf.len) break;
+        @memcpy(buf[len..][0..tok.len], tok);
+        len += tok.len;
+    }
+    try checkParse(buf[0..len]);
+}
