@@ -8,6 +8,7 @@ const config = @import("config.zig");
 const resolve = @import("resolve.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
+const platform = @import("platform.zig");
 
 /// Configuration files larger than this are rejected.
 const max_config_size = 16 * 1024 * 1024;
@@ -54,10 +55,66 @@ fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {
 
 fn list(ctx: Context, opts: cli.Options) !cli.ExitCode {
     const loaded = (try load(ctx, opts)) orelse return .usage;
-    const w = ctx.stdout;
+    const f = (try machineFacts(ctx, opts)) orelse return .usage;
+    try writePlan(ctx.stdout, loaded.config, loaded.resolved, f);
+    return .ok;
+}
 
+/// Facts of this machine, or of the platform given with `--platform`.
+/// An invalid `--platform` is reported and yields null.
+fn machineFacts(ctx: Context, opts: cli.Options) !?facts_mod.Facts {
+    const detected = try facts_mod.detectSystem(ctx.arena, ctx.io, ctx.environ);
+    const text = opts.platform orelse return detected;
+    var message: []const u8 = "";
+    const s = platform.parse(ctx.arena, text, &message) catch |err| switch (err) {
+        error.InvalidSelector => {
+            try ctx.stderr.print("zprov: --platform: {s}\n", .{message});
+            return null;
+        },
+        error.OutOfMemory => return err,
+    };
+    if (s.isDefault()) {
+        try ctx.stderr.writeAll("zprov: --platform: 'default' is not a platform\n");
+        return null;
+    }
+    return try facts_mod.simulate(ctx.arena, detected, s);
+}
+
+/// Why a step does or does not run on a machine (before `when:`, which
+/// needs the template engine).
+pub const Status = union(enum) {
+    applies,
+    skipped: []const u8,
+};
+
+pub fn stepStatus(a: config.Action, f: facts_mod.Facts) Status {
+    if (!facts_mod.matchesAny(f, a.platforms)) return .{ .skipped = "not for this platform" };
+    return switch (a.kind) {
+        .install, .uninstall => |p| choiceStatus(p.choices, f),
+        .service => |s| choiceStatus(s.name.choices, f),
+        .file, .edit, .delete, .run => .applies,
+    };
+}
+
+fn choiceStatus(choices: anytype, f: facts_mod.Facts) Status {
+    const i = facts_mod.choose(choices, f) orelse return .{ .skipped = "no override for this platform" };
+    if (choices[i].value == null) return .{ .skipped = "nothing to do on this platform" };
+    return .applies;
+}
+
+fn writePlatform(w: *Io.Writer, f: facts_mod.Facts) Io.Writer.Error!void {
+    try w.print("{t}", .{f.os});
+    if (f.wsl) try w.writeAll(" (wsl)");
+    if (f.distro.len > 0) try w.print(" {s}", .{f.distro});
+    try w.print(" {s}", .{f.arch});
+    if (f.pkg) |pkg| try w.print(", {s}", .{pkg});
+}
+
+/// The profile list followed by the resolved steps, each marked with
+/// whether it applies to the machine described by `f`.
+pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, f: facts_mod.Facts) Io.Writer.Error!void {
     try w.writeAll("Profiles:\n");
-    for (loaded.config.profiles) |p| {
+    for (cfg.profiles) |p| {
         try w.print("  {s}", .{p.name.value});
         if (p.extends.len > 0) {
             try w.writeAll(" (extends ");
@@ -68,26 +125,35 @@ fn list(ctx: Context, opts: cli.Options) !cli.ExitCode {
         try w.writeByte('\n');
     }
 
-    const r = loaded.resolved;
+    var applying: usize = 0;
+    for (r.steps) |s| {
+        if (stepStatus(s.action.*, f) == .applies) applying += 1;
+    }
     try w.writeAll("\nPlan for ");
     for (r.profiles, 0..) |p, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", p.name.value });
-    try w.print(" ({d} step{s}):\n", .{ r.steps.len, plural(r.steps.len) });
+    try w.writeAll(" on ");
+    try writePlatform(w, f);
+    try w.print(" ({d} step{s}, {d} appl{s}):\n", .{ r.steps.len, plural(r.steps.len), applying, if (applying == 1) "ies" else "y" });
 
     var id_width: usize = 0;
     for (r.steps) |s| id_width = @max(id_width, s.id.len);
     for (r.steps, 1..) |s, n| {
-        try w.print("  {d:>3}  {s}", .{ n, s.id });
+        const status = stepStatus(s.action.*, f);
+        try w.print("  {d:>3} {s} {s}", .{ n, if (status == .applies) "✓" else "○", s.id });
         try w.splatByteAll(' ', id_width - s.id.len + 2);
         try w.print("{s:<10}", .{@tagName(s.action.kind)});
-        try describe(w, s.action.*);
+        try describe(w, s.action.*, f);
         if (s.action.platforms.len > 0) {
             try w.writeAll("  [");
             for (s.action.platforms, 0..) |sel, k| try w.print("{s}{f}", .{ if (k > 0) ", " else "", sel });
             try w.writeByte(']');
         }
+        switch (status) {
+            .applies => {},
+            .skipped => |why| try w.print("  — {s}", .{why}),
+        }
         try w.writeByte('\n');
     }
-    return .ok;
 }
 
 fn facts(ctx: Context, opts: cli.Options) !cli.ExitCode {
@@ -114,7 +180,7 @@ pub fn writeFacts(w: *Io.Writer, f: facts_mod.Facts) Io.Writer.Error!void {
             []const u8 => try w.writeAll(if (value.len == 0) "-" else value),
             ?[]const u8 => try w.writeAll(value orelse "-"),
             bool => try w.writeAll(if (value) "true" else "false"),
-            @import("platform.zig").Os => try w.writeAll(@tagName(value)),
+            platform.Os => try w.writeAll(@tagName(value)),
             []const []const u8 => {
                 if (value.len == 0) try w.writeAll("-");
                 for (value, 0..) |item, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", item });
@@ -129,12 +195,13 @@ fn plural(n: usize) []const u8 {
     return if (n == 1) "" else "s";
 }
 
-/// One-line summary of what an action manages.
-pub fn describe(w: *Io.Writer, a: config.Action) Io.Writer.Error!void {
+/// One-line summary of what an action manages. For per-platform values,
+/// the choice for `f` is shown when there is one.
+pub fn describe(w: *Io.Writer, a: config.Action, f: ?facts_mod.Facts) Io.Writer.Error!void {
     switch (a.kind) {
-        .install, .uninstall => |pkgs| try describeChoices([]const config.Text, w, pkgs.choices, writeTexts),
-        .service => |svc| try describeChoices(config.Text, w, svc.name.choices, writeText),
-        .file => |f| try w.writeAll(f.path.value),
+        .install, .uninstall => |pkgs| try describeChoices([]const config.Text, w, pkgs.choices, f, writeTexts),
+        .service => |svc| try describeChoices(config.Text, w, svc.name.choices, f, writeText),
+        .file => |file| try w.writeAll(file.path.value),
         .edit => |e| try w.writeAll(e.path.value),
         .delete => |d| try w.writeAll(d.path.value),
         .run => |r| try writeCommand(w, r.command),
@@ -145,12 +212,19 @@ fn describeChoices(
     comptime T: type,
     w: *Io.Writer,
     choices: []const config.ByPlatform(T).Choice,
+    f: ?facts_mod.Facts,
     comptime write: fn (*Io.Writer, T) Io.Writer.Error!void,
 ) Io.Writer.Error!void {
     if (choices.len == 1 and choices[0].selector.isDefault()) {
         if (choices[0].value) |v| try write(w, v);
         return;
     }
+    if (f) |machine| if (facts_mod.choose(choices, machine)) |i| {
+        if (choices[i].value) |v| {
+            try write(w, v);
+            return w.print(" ({f})", .{choices[i].selector});
+        }
+    };
     for (choices, 0..) |c, k| {
         try w.print("{s}{f}: ", .{ if (k > 0) "; " else "", c.selector });
         if (c.value) |v| try write(w, v) else try w.writeAll("~");
@@ -330,7 +404,7 @@ fn expectDescribe(src: []const u8, expected: []const u8) !void {
     var diag: yaml.Diagnostic = .{};
     const cfg = try config.parse(arena.allocator(), src, &diag);
     var out: Io.Writer.Allocating = .init(arena.allocator());
-    try describe(&out.writer, cfg.profiles[0].actions[0]);
+    try describe(&out.writer, cfg.profiles[0].actions[0], null);
     try testing.expectEqualStrings(expected, out.written());
 }
 
@@ -341,6 +415,44 @@ test "describe actions" {
     try expectDescribe("actions:\n  - run: |\n      echo a\n      echo b\n", "echo a…");
     try expectDescribe("actions:\n  - run: [ls, -l]\n", "ls, -l");
     try expectDescribe("actions:\n  - service: {linux.systemd: docker}\n", "linux.systemd: docker");
+}
+
+test "step status per platform" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: yaml.Diagnostic = .{};
+    const cfg = try config.parse(arena.allocator(),
+        \\actions:
+        \\  - install: git
+        \\  - install: { macos.brew: podman, linux.apt: docker.io }
+        \\  - install: { macos.cask: slack, default: ~ }
+        \\  - service: { linux.systemd: docker }
+        \\  - run: defaults write x
+        \\    platforms: [macos]
+    , &diag);
+    const actions = cfg.profiles[0].actions;
+    const mac: facts_mod.Facts = .{ .os = .macos, .arch = "arm64", .pkg = "brew", .pkg_managers = &.{ "brew", "cask" }, .service = "launchd" };
+    const debian: facts_mod.Facts = .{ .os = .linux, .arch = "x86_64", .distro = "debian", .pkg = "apt", .pkg_managers = &.{"apt"}, .service = "systemd" };
+    const expected = [_]struct { ?[]const u8, ?[]const u8 }{
+        .{ null, null },
+        .{ null, null },
+        .{ null, "nothing to do on this platform" },
+        .{ "no override for this platform", null },
+        .{ null, "not for this platform" },
+    };
+    for (actions, expected) |a, e| {
+        inline for (.{ mac, debian }, 0..) |machine, k| {
+            const want = e[k];
+            switch (stepStatus(a, machine)) {
+                .applies => try testing.expect(want == null),
+                .skipped => |why| try testing.expectEqualStrings(want.?, why),
+            }
+        }
+    }
+
+    var out: Io.Writer.Allocating = .init(arena.allocator());
+    try describe(&out.writer, actions[1], debian);
+    try testing.expectEqualStrings("docker.io (linux.apt)", out.written());
 }
 
 test "write facts" {
