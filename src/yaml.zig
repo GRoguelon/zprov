@@ -1,6 +1,6 @@
 //! YAML subset parser for zprov configuration files (docs/SPEC.md §8).
 //!
-//! Supported: block mappings and sequences, plain and quoted scalars,
+//! Supported: block and flow mappings and sequences, plain and quoted scalars,
 //! comments and multiple documents separated by `---`. Every node carries its source
 //! position so later stages can report `line:col` errors.
 //!
@@ -378,25 +378,152 @@ const Parser = struct {
     /// A value that fits on the current line.
     fn parseInlineValue(p: *Parser) Error!Node {
         const c = p.peek().?;
+        try p.rejectUnsupported(c);
+        switch (c) {
+            ']', '}', ',' => return p.fail("unexpected '{c}'", .{c}),
+            '"', '\'', '[', '{' => {
+                const node = try p.parseFlowNode();
+                try p.expectLineEnd();
+                return node;
+            },
+            '|', '>' => return p.fail("block scalars are not supported yet", .{}),
+            else => return p.parsePlain(),
+        }
+    }
+
+    /// Errors for YAML features outside the supported subset.
+    fn rejectUnsupported(p: *Parser, c: u8) Error!void {
         switch (c) {
             '&' => return p.fail("anchors ('&') are not supported", .{}),
             '*' => return p.fail("aliases ('*') are not supported", .{}),
             '!' => return p.fail("tags ('!') are not supported", .{}),
             '%' => return p.fail("directives ('%') are not supported", .{}),
             '@', '`' => return p.fail("'{c}' is reserved and cannot start a value", .{c}),
-            ']', '}', ',' => return p.fail("unexpected '{c}'", .{c}),
-            '"', '\'' => {
-                const start = p.pos();
-                const scalar = try p.parseQuoted();
-                try p.expectLineEnd();
-                return .{ .pos = start, .value = .{ .scalar = scalar } };
-            },
-            '[', '{' => return p.fail("flow collections are not supported yet", .{}),
-            '|', '>' => return p.fail("block scalars are not supported yet", .{}),
             '?' => if (p.isWsAt(1)) return p.fail("complex keys ('? ') are not supported", .{}),
+            '{' => if (p.peekAt(1) == '{') return p.fail("a value starting with '{{{{' must be quoted", .{}),
             else => {},
         }
-        return p.parsePlain();
+    }
+
+    /// Whitespace inside flow collections: may span lines and hold comments.
+    fn skipFlowSpace(p: *Parser) void {
+        while (p.peek()) |c| switch (c) {
+            ' ', '\t' => p.i += 1,
+            '\n' => p.newline(),
+            '#' => {
+                if (p.i != p.line_start and !isBlank(p.src[p.i - 1])) return;
+                p.skipToLineEnd();
+            },
+            else => return,
+        };
+    }
+
+    /// A node inside (or starting) a flow context: collection or scalar.
+    fn parseFlowNode(p: *Parser) Error!Node {
+        const c = p.peek().?;
+        try p.rejectUnsupported(c);
+        switch (c) {
+            '[' => return p.parseFlowSeq(),
+            '{' => return p.parseFlowMap(),
+            '"', '\'' => {
+                const start = p.pos();
+                return .{ .pos = start, .value = .{ .scalar = try p.parseQuoted() } };
+            },
+            ']', '}', ',', '|', '>' => return p.fail("unexpected '{c}'", .{c}),
+            else => {
+                const start = p.pos();
+                const text = try p.flowPlainText();
+                if (isNull(text)) return .{ .pos = start, .value = .null };
+                return .{ .pos = start, .value = .{ .scalar = .{ .text = text, .style = .plain } } };
+            },
+        }
+    }
+
+    /// A plain scalar inside a flow collection; it ends at a flow indicator,
+    /// at `: `, at a comment or at the end of the line.
+    fn flowPlainText(p: *Parser) Error![]const u8 {
+        const begin = p.i;
+        var end = p.i;
+        while (p.peek()) |ch| {
+            switch (ch) {
+                '\n', ',', '[', ']', '{', '}' => break,
+                '#' => if (p.i > begin and isBlank(p.src[p.i - 1])) break,
+                ':' => switch (p.peekAt(1) orelse '\n') {
+                    ' ', '\t', '\n', ',', '[', ']', '{', '}' => break,
+                    else => {},
+                },
+                else => {},
+            }
+            p.i += 1;
+            if (!isBlank(ch)) end = p.i;
+        }
+        p.i = end;
+        if (end == begin) return p.fail("expected a value", .{});
+        return p.src[begin..end];
+    }
+
+    fn parseFlowSeq(p: *Parser) Error!Node {
+        try p.enter();
+        defer p.depth -= 1;
+        const start = p.pos();
+        p.i += 1;
+        var items: std.ArrayList(Node) = .empty;
+        while (true) {
+            p.skipFlowSpace();
+            const c = p.peek() orelse return p.failAt(start, "unterminated flow sequence", .{});
+            if (c == ']') break;
+            try items.append(p.arena, try p.parseFlowNode());
+            p.skipFlowSpace();
+            switch (p.peek() orelse return p.failAt(start, "unterminated flow sequence", .{})) {
+                ',' => p.i += 1,
+                ']' => break,
+                else => return p.fail("expected ',' or ']'", .{}),
+            }
+        }
+        p.i += 1;
+        return .{ .pos = start, .value = .{ .seq = try items.toOwnedSlice(p.arena) } };
+    }
+
+    fn parseFlowMap(p: *Parser) Error!Node {
+        try p.enter();
+        defer p.depth -= 1;
+        const start = p.pos();
+        p.i += 1;
+        var entries: std.ArrayList(Entry) = .empty;
+        while (true) {
+            p.skipFlowSpace();
+            const c = p.peek() orelse return p.failAt(start, "unterminated flow mapping", .{});
+            if (c == '}') break;
+            const key_pos = p.pos();
+            const key = switch (c) {
+                '"', '\'' => (try p.parseQuoted()).text,
+                '[', '{' => return p.fail("collection keys are not supported", .{}),
+                ']', ',' => return p.fail("unexpected '{c}'", .{c}),
+                else => try p.flowPlainText(),
+            };
+            if (key.len == 0) return p.failAt(key_pos, "empty mapping key", .{});
+            for (entries.items) |e| {
+                if (std.mem.eql(u8, e.key, key)) return p.failAt(key_pos, "duplicate key '{s}'", .{key});
+            }
+            p.skipFlowSpace();
+            if (p.peek() != ':') return p.fail("expected ':' after key '{s}'", .{key});
+            p.i += 1;
+            p.skipFlowSpace();
+            const next = p.peek() orelse return p.failAt(start, "unterminated flow mapping", .{});
+            const value: Node = if (next == ',' or next == '}')
+                .{ .pos = key_pos, .value = .null }
+            else
+                try p.parseFlowNode();
+            try entries.append(p.arena, .{ .key = key, .key_pos = key_pos, .value = value });
+            p.skipFlowSpace();
+            switch (p.peek() orelse return p.failAt(start, "unterminated flow mapping", .{})) {
+                ',' => p.i += 1,
+                '}' => break,
+                else => return p.fail("expected ',' or '}}'", .{}),
+            }
+        }
+        p.i += 1;
+        return .{ .pos = start, .value = .{ .map = try entries.toOwnedSlice(p.arena) } };
     }
 
     /// Parse a single- or double-quoted scalar, which must end on its line.
@@ -632,6 +759,55 @@ test "quoted scalar errors" {
     try expectSyntax("\"\": 1\n", 1, 1, "empty mapping key");
 }
 
+test "flow sequences" {
+    try expectYaml("a: [1, 2, three]", "{a:[\"1\",\"2\",\"three\"]}");
+    try expectYaml("a: []\nb: [ ]\n", "{a:[],b:[]}");
+    try expectYaml("[a, b,]", "[\"a\",\"b\"]");
+    try expectYaml("- [a, 'b c', \"d\"]\n", "[[\"a\",\"b c\",\"d\"]]");
+    try expectYaml("a: [http://x.y:80/z, ~, null]", "{a:[\"http://x.y:80/z\",~,~]}");
+    try expectYaml("a: [b#c, d #comment\n]", "{a:[\"b#c\",\"d\"]}");
+}
+
+test "flow mappings" {
+    try expectYaml("a: {}", "{a:{}}");
+    try expectYaml(
+        "a: {name: x, mode: \"0644\", empty: , n: null}",
+        "{a:{name:\"x\",mode:\"0644\",empty:~,n:~}}",
+    );
+    try expectYaml("{\"a\":1, 'b' : [2]}", "{a:\"1\",b:[\"2\"]}");
+    try expectYaml("a: {b: {c: [d, {e: f}]}}", "{a:{b:{c:[\"d\",{e:\"f\"}]}}}");
+}
+
+test "multi-line flow collections" {
+    try expectYaml(
+        \\install: [
+        \\  git,   # version control
+        \\  curl,
+        \\
+        \\]
+        \\service: { linux.systemd: docker,
+        \\           macos.brew: colima }
+        \\state: running
+    , "{install:[\"git\",\"curl\"],service:{linux.systemd:\"docker\",macos.brew:\"colima\"},state:\"running\"}");
+}
+
+test "flow collection errors" {
+    try expectSyntax("a: [1, 2", 1, 4, "unterminated flow sequence");
+    try expectSyntax("a: {b: 1", 1, 4, "unterminated flow mapping");
+    try expectSyntax("a: [\"1\" 2]", 1, 9, "expected ',' or ']'");
+    try expectYaml("a: [1 2]", "{a:[\"1 2\"]}");
+    try expectSyntax("a: {b: \"1\" c}", 1, 12, "expected ',' or '}'");
+    try expectSyntax("a: {b}", 1, 6, "expected ':' after key 'b'");
+    try expectSyntax("a: {b: 1, b: 2}", 1, 11, "duplicate key 'b'");
+    try expectSyntax("a: [,]", 1, 5, "unexpected ','");
+    try expectSyntax("a: [1], x", 1, 7, "unexpected ',', expected end of line");
+    try expectSyntax("a: {[1]: x}", 1, 5, "collection keys are not supported");
+    try expectSyntax("a: [&x 1]", 1, 5, "anchors ('&') are not supported");
+    try expectSyntax("a: [: x]", 1, 5, "expected a value");
+    try expectSyntax("a: {{ vars.email }}", 1, 4, "a value starting with '{{' must be quoted");
+    try expectYaml("a: \"{{ vars.email }}\"", "{a:\"{{ vars.email }}\"}");
+}
+
 test "block mapping" {
     try expectYaml(
         \\profile: default
@@ -809,11 +985,11 @@ test "fuzz: YAML-like token soup" {
 /// Inputs assembled from YAML fragments so the fuzzer reaches deep structure.
 fn fuzzTokens(_: void, smith: *testing.Smith) anyerror!void {
     const vocab = [_][]const u8{
-        "a",    "b",       ":",    ": ",           "- ", "-",  " ",    "  ",     "\n",      "\n  ",
-        "#c",   " #c",     "---",  "...",          "~",  "\t", "\r\n", "x: y\n", "- z\n",   "  - w\n",
-        "k:\n", "\"",      "'",    "[",            "{",  "|",  ">",    "&a",     "*a",      "!t",
-        "?",    "? ",      "null", "\xEF\xBB\xBF", "%",  "@",  ",",    "\\",     "\\u00e9", "\\x4",
-        "''",   "\"k\": ", "'v'",
+        "a",    "b",       ":",    ": ",           "- ", "-",      " ",      "  ",     "\n",      "\n  ",
+        "#c",   " #c",     "---",  "...",          "~",  "\t",     "\r\n",   "x: y\n", "- z\n",   "  - w\n",
+        "k:\n", "\"",      "'",    "[",            "{",  "|",      ">",      "&a",     "*a",      "!t",
+        "?",    "? ",      "null", "\xEF\xBB\xBF", "%",  "@",      ",",      "\\",     "\\u00e9", "\\x4",
+        "''",   "\"k\": ", "'v'",  "]",            "}",  "[a, b]", "{k: v}", "{{",
     };
     var buf: [512]u8 = undefined;
     var len: usize = 0;
