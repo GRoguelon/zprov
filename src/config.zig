@@ -118,8 +118,44 @@ pub const Service = struct {
     pub const Scope = enum { system, user };
 };
 
+/// Where a secret's value comes from (docs/SPEC.md §6).
+pub const SecretSource = union(enum) {
+    /// `op read <reference>`; the reference starts with `op://`.
+    onepassword: Text,
+    bitwarden: Bitwarden,
+    keychain: Keychain,
+    /// Linux libsecret: `secret-tool lookup <attribute> <value>…`.
+    secret_tool: []const Attribute,
+    /// Any command; its trimmed stdout is the value.
+    command: Command,
+
+    pub const Bitwarden = struct {
+        item: Text,
+        field: []const u8 = "password",
+    };
+
+    pub const Keychain = struct {
+        service: Text,
+        account: Text,
+    };
+
+    pub const Attribute = struct {
+        name: []const u8,
+        value: Text,
+    };
+
+    /// Backend names as written in YAML, in `SecretSource` field order.
+    pub const yaml_names = [_][]const u8{ "1password", "bitwarden", "keychain", "secret-tool", "command" };
+};
+
+pub const Secret = struct {
+    name: []const u8,
+    pos: Pos,
+    source: ByPlatform(SecretSource),
+};
+
 /// What the selectors of an override map choose between.
-pub const Purpose = enum { packages, services };
+pub const Purpose = enum { packages, services, secrets };
 
 pub const Delete = struct {
     path: Text,
@@ -161,6 +197,7 @@ pub const Profile = struct {
     description: ?Text = null,
     extends: []const Text = &.{},
     vars: []const Var = &.{},
+    secrets: []const Secret = &.{},
     actions: []const Action = &.{},
 };
 
@@ -339,6 +376,8 @@ const Decoder = struct {
                 return d.fail(pos, "'{f}' selects a service manager, not a package manager", .{s}),
             .services => if (q.kind == .package_manager and !std.mem.eql(u8, q.name, "brew"))
                 return d.fail(pos, "'{f}' selects a package manager; services use systemd, launchd or brew", .{s}),
+            .secrets => if (q.kind != .distro)
+                return d.fail(pos, "'{f}' cannot select a secret; use an os or a distro", .{s}),
         }
         return s;
     }
@@ -397,12 +436,13 @@ const Decoder = struct {
     fn profile(d: *Decoder, node: yaml.Node) Error!Profile {
         const entries = try d.map(node, "a profile document");
         var p: Profile = .{ .name = .{ .value = "default", .pos = node.pos }, .pos = node.pos };
-        const K = enum { profile, description, extends, vars, actions };
+        const K = enum { profile, description, extends, vars, secrets, actions };
         for (entries) |e| switch (try d.key(K, e, "profile")) {
             .profile => p.name = try d.name(e.value, "profile name"),
             .description => p.description = try d.text(e.value, "'description'"),
             .extends => p.extends = if (e.value.value == .null) &.{} else try d.nameList(e.value, "'extends'", "profile name"),
             .vars => p.vars = try d.vars(e.value),
+            .secrets => p.secrets = try d.secrets(e.value),
             .actions => p.actions = try d.actions(e.value),
         };
         return p;
@@ -416,6 +456,106 @@ const Decoder = struct {
                 return d.fail(e.key_pos, "invalid variable name '{s}' (use letters, digits and '_', not starting with a digit)", .{e.key});
             v.* = .{ .name = e.key, .pos = e.key_pos, .value = e.value };
         }
+        return out;
+    }
+
+    fn secrets(d: *Decoder, node: yaml.Node) Error![]const Secret {
+        const entries = try d.optionalMap(node, "'secrets'");
+        const out = try d.arena.alloc(Secret, entries.len);
+        for (entries, out) |e, *s| {
+            if (!isIdentifier(e.key))
+                return d.fail(e.key_pos, "invalid secret name '{s}' (use letters, digits and '_', not starting with a digit)", .{e.key});
+            s.* = .{ .name = e.key, .pos = e.key_pos, .source = try d.secretSources(e.value) };
+        }
+        return out;
+    }
+
+    /// Either one backend (`{1password: op://…}`) or a platform map whose
+    /// values are backends (`{macos: {keychain: …}, linux: {…}}`).
+    fn secretSources(d: *Decoder, node: yaml.Node) Error!ByPlatform(SecretSource) {
+        const Choice = ByPlatform(SecretSource).Choice;
+        const entries = try d.map(node, "a secret");
+        if (entries.len > 0 and isBackend(entries[0].key)) {
+            const choices = try d.arena.alloc(Choice, 1);
+            choices[0] = .{ .selector = .default, .pos = node.pos, .value = try d.secretSource(node) };
+            return .{ .choices = choices };
+        }
+        const choices = try d.arena.alloc(Choice, entries.len);
+        for (entries, choices) |e, *c| {
+            var ignored: []const u8 = "";
+            if (platform.parse(d.arena, e.key, &ignored)) |_| {} else |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                // Not a platform: most likely a misspelled backend.
+                if (suggest.closest(e.key, &SecretSource.yaml_names)) |s|
+                    return d.fail(e.key_pos, "unknown secret backend '{s}' (did you mean '{s}'?)", .{ e.key, s });
+            }
+            c.* = .{
+                .selector = try d.selectorFor(.secrets, e.key, e.key_pos),
+                .pos = e.key_pos,
+                .value = if (e.value.value == .null) null else try d.secretSource(e.value),
+            };
+        }
+        return .{ .choices = choices };
+    }
+
+    fn isBackend(name_value: []const u8) bool {
+        for (SecretSource.yaml_names) |n| if (std.mem.eql(u8, n, name_value)) return true;
+        return false;
+    }
+
+    /// A mapping with exactly one backend key.
+    fn secretSource(d: *Decoder, node: yaml.Node) Error!SecretSource {
+        const entries = try d.map(node, "a secret source");
+        if (entries.len != 1)
+            return d.fail(node.pos, "a secret source needs exactly one backend ({s})", .{comptime joined(&SecretSource.yaml_names)});
+        const e = entries[0];
+        const K = enum { @"1password", bitwarden, keychain, @"secret-tool", command };
+        return switch (try d.key(K, e, "secret source")) {
+            .@"1password" => blk: {
+                const ref = try d.nonEmptyText(e.value, "'1password'");
+                if (!std.mem.startsWith(u8, ref.value, "op://"))
+                    return d.fail(ref.pos, "'1password' expects an op:// reference", .{});
+                break :blk .{ .onepassword = ref };
+            },
+            .bitwarden => .{ .bitwarden = try d.bitwarden(e.value) },
+            .keychain => .{ .keychain = try d.keychain(e.value) },
+            .@"secret-tool" => .{ .secret_tool = try d.secretToolAttributes(e.value) },
+            .command => .{ .command = try d.command(e.value, "'command'") },
+        };
+    }
+
+    fn bitwarden(d: *Decoder, node: yaml.Node) Error!SecretSource.Bitwarden {
+        if (node.value == .scalar) return .{ .item = try d.nonEmptyText(node, "'bitwarden' item") };
+        var item: ?Text = null;
+        var out: SecretSource.Bitwarden = .{ .item = undefined };
+        const K = enum { item, field };
+        for (try d.map(node, "'bitwarden'")) |e| switch (try d.key(K, e, "'bitwarden'")) {
+            .item => item = try d.nonEmptyText(e.value, "'item'"),
+            .field => out.field = (try d.nonEmptyText(e.value, "'field'")).value,
+        };
+        out.item = item orelse return d.fail(node.pos, "'bitwarden' requires 'item'", .{});
+        return out;
+    }
+
+    fn keychain(d: *Decoder, node: yaml.Node) Error!SecretSource.Keychain {
+        var service_name: ?Text = null;
+        var account: ?Text = null;
+        const K = enum { service, account };
+        for (try d.map(node, "'keychain'")) |e| switch (try d.key(K, e, "'keychain'")) {
+            .service => service_name = try d.nonEmptyText(e.value, "'service'"),
+            .account => account = try d.nonEmptyText(e.value, "'account'"),
+        };
+        return .{
+            .service = service_name orelse return d.fail(node.pos, "'keychain' requires 'service'", .{}),
+            .account = account orelse return d.fail(node.pos, "'keychain' requires 'account'", .{}),
+        };
+    }
+
+    fn secretToolAttributes(d: *Decoder, node: yaml.Node) Error![]const SecretSource.Attribute {
+        const entries = try d.map(node, "'secret-tool'");
+        if (entries.len == 0) return d.fail(node.pos, "'secret-tool' needs at least one attribute", .{});
+        const out = try d.arena.alloc(SecretSource.Attribute, entries.len);
+        for (entries, out) |e, *a| a.* = .{ .name = e.key, .value = try d.nonEmptyText(e.value, "a 'secret-tool' attribute") };
         return out;
     }
 
@@ -996,6 +1136,58 @@ test "service and selector purpose errors" {
     try expectInvalid("actions:\n  - service:\n", 2, 5, "missing service name");
 }
 
+test "secrets" {
+    var t = try expectConfig(
+        \\secrets:
+        \\  github_token:
+        \\    1password: op://Personal/GitHub/token
+        \\  npm_token:
+        \\    bitwarden: { item: npm, field: token }
+        \\  bw_short:
+        \\    bitwarden: npm
+        \\  work_email:
+        \\    keychain: { service: zprov, account: work_email }
+        \\  db_pass:
+        \\    secret-tool: { service: db, user: me }
+        \\  other:
+        \\    command: pass show other
+        \\  ssh_key:
+        \\    macos: { keychain: { service: ssh, account: main } }
+        \\    linux.ubuntu: { 1password: op://Personal/SSH/key }
+        \\    linux: ~
+    );
+    defer t.deinit();
+    const s = t.config.profiles[0].secrets;
+    try testing.expectEqual(@as(usize, 7), s.len);
+    try testing.expectEqualStrings("github_token", s[0].name);
+    try testing.expectEqualStrings("op://Personal/GitHub/token", s[0].source.choices[0].value.?.onepassword.value);
+    try testing.expectEqualStrings("token", s[1].source.choices[0].value.?.bitwarden.field);
+    try testing.expectEqualStrings("npm", s[2].source.choices[0].value.?.bitwarden.item.value);
+    try testing.expectEqualStrings("password", s[2].source.choices[0].value.?.bitwarden.field);
+    try testing.expectEqualStrings("work_email", s[3].source.choices[0].value.?.keychain.account.value);
+    try testing.expectEqualStrings("user", s[4].source.choices[0].value.?.secret_tool[1].name);
+    try testing.expectEqualStrings("pass show other", s[5].source.choices[0].value.?.command.shell.value);
+    const ssh = s[6].source.choices;
+    try testing.expectEqual(@as(usize, 3), ssh.len);
+    try testing.expectEqualStrings("ssh", ssh[0].value.?.keychain.service.value);
+    try testing.expectEqual(@as(u8, 3), ssh[1].selector.specificity());
+    try testing.expect(ssh[2].value == null);
+}
+
+test "secret errors" {
+    const p = "secrets:\n  s:\n";
+    try expectInvalid(p ++ "    onepassword: op://x\n", 3, 5, "unknown secret backend 'onepassword' (did you mean '1password'?)");
+    try expectInvalid(p ++ "    1password: Personal/x\n", 3, 16, "'1password' expects an op:// reference");
+    try expectInvalid(p ++ "    1password: op://x\n    bitwarden: y\n", 3, 5, "a secret source needs exactly one backend (1password, bitwarden, keychain, secret-tool or command)");
+    try expectInvalid(p ++ "    keychain: { service: x }\n", 3, 15, "'keychain' requires 'account'");
+    try expectInvalid(p ++ "    bitwarden: { field: f }\n", 3, 16, "'bitwarden' requires 'item'");
+    try expectInvalid(p ++ "    secret-tool: {}\n", 3, 18, "'secret-tool' needs at least one attribute");
+    try expectInvalid(p ++ "    macos.brew: { command: x }\n", 3, 5, "'macos.brew' cannot select a secret; use an os or a distro");
+    try expectInvalid(p ++ "    macos: { keychian: {} }\n", 3, 14, "unknown key 'keychian' in secret source (did you mean 'keychain'?)");
+    try expectInvalid("secrets:\n  my-secret:\n    command: x\n", 2, 3, "invalid secret name 'my-secret' (use letters, digits and '_', not starting with a digit)");
+    try expectInvalid("secrets:\n  s: op://x\n", 2, 6, "a secret must be a mapping, found a string");
+}
+
 test "delete action" {
     var t = try expectConfig(
         \\actions:
@@ -1057,18 +1249,19 @@ test "fuzz: config fragments never crash the decoder" {
 
 fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
     const vocab = [_][]const u8{
-        "profile: ",                         "description: ",              "extends: ", "vars:\n",            "actions:\n",   "---\n",
-        "  - ",                              "    ",                       "install: ", "uninstall: ",        "delete: ",     "id: ",
-        "name: ",                            "platforms: ",                "when: ",    "sudo: ",             "recursive: ",  "git",
-        "[a, b]",                            "{linux.apt: x, default: ~}", "macos",     "linux.atp",          "true",         "auto",
-        "~",                                 "\n",                         "x: y\n",    "pro",                "a b",          "\"\"",
-        "[]",                                "{}",                         "default",   ": ",                 "  email: e\n", "file: ",
-        "edit: ",                            "content: |\n      x\n",      "mode: ",    "\"0644\"",           "type: ",       "link",
-        "directory",                         "target: ",                   "source: ",  "template: ",         "lines: ",      "replace:\n",
-        "- match: ",                         "with: ",                     "block:\n",  "marker: ",           "absent: ",     "comment: ",
-        "run: ",                             "service: ",                  "cwd: ",     "env:\n      A: b\n", "creates: ",    "skip_if: ",
-        "run_if: ",                          "state: ",                    "running",   "enabled: ",          "scope: ",      "user",
-        "{linux.systemd: d, macos.brew: c}", "[ls, -l]",
+        "profile: ",                         "description: ",                      "extends: ",           "vars:\n",            "actions:\n",      "---\n",
+        "  - ",                              "    ",                               "install: ",           "uninstall: ",        "delete: ",        "id: ",
+        "name: ",                            "platforms: ",                        "when: ",              "sudo: ",             "recursive: ",     "git",
+        "[a, b]",                            "{linux.apt: x, default: ~}",         "macos",               "linux.atp",          "true",            "auto",
+        "~",                                 "\n",                                 "x: y\n",              "pro",                "a b",             "\"\"",
+        "[]",                                "{}",                                 "default",             ": ",                 "  email: e\n",    "file: ",
+        "edit: ",                            "content: |\n      x\n",              "mode: ",              "\"0644\"",           "type: ",          "link",
+        "directory",                         "target: ",                           "source: ",            "template: ",         "lines: ",         "replace:\n",
+        "- match: ",                         "with: ",                             "block:\n",            "marker: ",           "absent: ",        "comment: ",
+        "run: ",                             "service: ",                          "cwd: ",               "env:\n      A: b\n", "creates: ",       "skip_if: ",
+        "run_if: ",                          "state: ",                            "running",             "enabled: ",          "scope: ",         "user",
+        "{linux.systemd: d, macos.brew: c}", "[ls, -l]",                           "secrets:\n",          "  s:\n",             "    1password: ", "op://x",
+        "bitwarden: ",                       "keychain: {service: a, account: b}", "secret-tool: {a: b}", "command: ",          "macos: ",         "onepassword: ",
     };
     var buf: [512]u8 = undefined;
     var len: usize = 0;
