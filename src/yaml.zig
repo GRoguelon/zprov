@@ -1,7 +1,7 @@
 //! YAML subset parser for zprov configuration files (docs/SPEC.md §8).
 //!
-//! Supported: block mappings and sequences, plain scalars, comments and
-//! multiple documents separated by `---`. Every node carries its source
+//! Supported: block mappings and sequences, plain and quoted scalars,
+//! comments and multiple documents separated by `---`. Every node carries its source
 //! position so later stages can report `line:col` errors.
 //!
 //! Scalars are kept as text: interpreting `true`, numbers or modes is left to
@@ -273,6 +273,13 @@ const Parser = struct {
     /// If the line continues with `key:`, consume it and return the key.
     fn readKey(p: *Parser) Error!?[]const u8 {
         const c = p.peek() orelse return null;
+        if (c == '"' or c == '\'') {
+            const key = try p.parseQuoted();
+            p.skipInlineSpace();
+            if (p.peek() != ':' or !p.isWsAt(1)) return null;
+            p.i += 1;
+            return key.text;
+        }
         if (isIndicator(c)) return null;
         var j = p.i;
         while (j < p.src.len) : (j += 1) {
@@ -329,7 +336,7 @@ const Parser = struct {
         var entries: std.ArrayList(Entry) = .empty;
         while (true) {
             const key_pos = p.pos();
-            const key = (try p.readKey()) orelse return p.fail("expected 'key: value'", .{});
+            const key = (try p.readKey()) orelse return p.failAt(key_pos, "expected 'key: value'", .{});
             if (key.len == 0) return p.failAt(key_pos, "empty mapping key", .{});
             for (entries.items) |e| {
                 if (std.mem.eql(u8, e.key, key)) return p.failAt(key_pos, "duplicate key '{s}'", .{key});
@@ -378,13 +385,106 @@ const Parser = struct {
             '%' => return p.fail("directives ('%') are not supported", .{}),
             '@', '`' => return p.fail("'{c}' is reserved and cannot start a value", .{c}),
             ']', '}', ',' => return p.fail("unexpected '{c}'", .{c}),
-            '"', '\'' => return p.fail("quoted strings are not supported yet", .{}),
+            '"', '\'' => {
+                const start = p.pos();
+                const scalar = try p.parseQuoted();
+                try p.expectLineEnd();
+                return .{ .pos = start, .value = .{ .scalar = scalar } };
+            },
             '[', '{' => return p.fail("flow collections are not supported yet", .{}),
             '|', '>' => return p.fail("block scalars are not supported yet", .{}),
             '?' => if (p.isWsAt(1)) return p.fail("complex keys ('? ') are not supported", .{}),
             else => {},
         }
         return p.parsePlain();
+    }
+
+    /// Parse a single- or double-quoted scalar, which must end on its line.
+    /// The text points into the source unless it contained escapes.
+    fn parseQuoted(p: *Parser) Error!Scalar {
+        const quote = p.peek().?;
+        const open = p.pos();
+        p.i += 1;
+        const begin = p.i;
+        var out: std.ArrayList(u8) = .empty;
+        var copied = false;
+        while (true) {
+            const c = p.peek() orelse return p.failAt(open, "unterminated string", .{});
+            if (c == '\n') return p.failAt(open, "unterminated string (quoted strings must end on the same line)", .{});
+            if (c == quote) {
+                if (quote == '"' or p.peekAt(1) != '\'') break;
+                // '' is an escaped single quote.
+                if (!copied) try out.appendSlice(p.arena, p.src[begin..p.i]);
+                copied = true;
+                try out.append(p.arena, '\'');
+                p.i += 2;
+                continue;
+            }
+            if (c == '\\' and quote == '"') {
+                if (!copied) try out.appendSlice(p.arena, p.src[begin..p.i]);
+                copied = true;
+                try p.parseEscape(&out);
+                continue;
+            }
+            if (copied) try out.append(p.arena, c);
+            p.i += 1;
+        }
+        const text = if (copied) out.items else p.src[begin..p.i];
+        p.i += 1;
+        return .{ .text = text, .style = if (quote == '"') .double_quoted else .single_quoted };
+    }
+
+    fn peekAt(p: *const Parser, offset: usize) ?u8 {
+        const j = p.i + offset;
+        return if (j < p.src.len) p.src[j] else null;
+    }
+
+    /// Decode one backslash escape of a double-quoted string into `out`.
+    fn parseEscape(p: *Parser, out: *std.ArrayList(u8)) Error!void {
+        const at = p.pos();
+        const c = p.peekAt(1) orelse return p.failAt(at, "unterminated string", .{});
+        if (c == '\n') return p.failAt(at, "line continuations are not supported in quoted strings", .{});
+        p.i += 2;
+        const byte: ?u8 = switch (c) {
+            '0' => 0,
+            'a' => 0x07,
+            'b' => 0x08,
+            't', '\t' => '\t',
+            'n' => '\n',
+            'v' => 0x0B,
+            'f' => 0x0C,
+            'r' => '\r',
+            'e' => 0x1B,
+            ' ', '"', '/', '\\' => c,
+            else => null,
+        };
+        if (byte) |b| return out.append(p.arena, b);
+        const code_point: u32 = switch (c) {
+            'N' => 0x85,
+            '_' => 0xA0,
+            'L' => 0x2028,
+            'P' => 0x2029,
+            'x' => try p.parseHex(2, at),
+            'u' => try p.parseHex(4, at),
+            'U' => try p.parseHex(8, at),
+            else => return p.failAt(at, "invalid escape '\\{c}'", .{c}),
+        };
+        var buf: [4]u8 = undefined;
+        const cp = std.math.cast(u21, code_point) orelse
+            return p.failAt(at, "invalid Unicode code point in escape", .{});
+        const n = std.unicode.utf8Encode(cp, &buf) catch
+            return p.failAt(at, "invalid Unicode code point in escape", .{});
+        try out.appendSlice(p.arena, buf[0..n]);
+    }
+
+    fn parseHex(p: *Parser, digits: usize, at: Pos) Error!u32 {
+        if (p.i + digits > p.src.len) return p.failAt(at, "expected {d} hex digits in escape", .{digits});
+        const hex = p.src[p.i..][0..digits];
+        for (hex) |h| {
+            if (!std.ascii.isHex(h)) return p.failAt(at, "expected {d} hex digits in escape", .{digits});
+        }
+        p.i += digits;
+        return std.fmt.parseInt(u32, hex, 16) catch unreachable;
     }
 
     fn parsePlain(p: *Parser) Error!Node {
@@ -491,6 +591,45 @@ test "plain scalar document" {
 test "nulls" {
     try expectYaml("~", "~");
     try expectYaml("a:\nb: ~\nc: null\nd: Null\ne: NULL\nf: nil\n", "{a:~,b:~,c:~,d:~,e:~,f:\"nil\"}");
+}
+
+test "single-quoted scalars" {
+    try expectYaml("a: 'hello: world # not a comment'", "{a:\"hello: world # not a comment\"}");
+    try expectYaml("a: 'it''s'  # comment\n", "{a:\"it's\"}");
+    try expectYaml("a: ''\nb: 'null'\n", "{a:\"\",b:\"null\"}");
+    try expectYaml("a: 'back\\slash'", "{a:\"back\\\\slash\"}");
+}
+
+test "double-quoted scalars and escapes" {
+    try expectYaml("a: \"0644\"", "{a:\"0644\"}");
+    try expectYaml("a: \"tab\\tnl\\n q\\\" bs\\\\ sl\\/\"", "{a:\"tab\tnl\\n q\\\" bs\\\\ sl/\"}");
+    try expectYaml("a: \"\\x41\\u00e9\\U0001F600\"", "{a:\"Aé😀\"}");
+    try expectYaml("a: \"\\0\\a\\b\\v\\f\\r\\e\\ \"", "{a:\"\x00\x07\x08\x0b\x0c\r\x1b \"}");
+    try expectYaml("a: \"\\N\\_\\L\\P\"", "{a:\"\u{85}\u{a0}\u{2028}\u{2029}\"}");
+}
+
+test "quoted keys and sequence items" {
+    try expectYaml("\"key: with colon\": v\n'it''s': w\n", "{key: with colon:\"v\",it's:\"w\"}");
+    try expectYaml("- \"x\"\n- 'y'\n", "[\"x\",\"y\"]");
+    try expectYaml(
+        \\actions:
+        \\  - file: ~/.gitconfig
+        \\    mode: "0644"
+    , "{actions:[{file:\"~/.gitconfig\",mode:\"0644\"}]}");
+}
+
+test "quoted scalar errors" {
+    try expectSyntax("a: \"abc", 1, 4, "unterminated string");
+    try expectSyntax("a: \"abc\n  def\"\n", 1, 4, "unterminated string (quoted strings must end on the same line)");
+    try expectSyntax("a: 'x' y\n", 1, 8, "unexpected 'y', expected end of line");
+    try expectSyntax("a: \"\\q\"", 1, 5, "invalid escape '\\q'");
+    try expectSyntax("a: \"\\xZZ\"", 1, 5, "expected 2 hex digits in escape");
+    try expectSyntax("a: \"\\u12\"", 1, 5, "expected 4 hex digits in escape");
+    try expectSyntax("a: \"\\uD800\"", 1, 5, "invalid Unicode code point in escape");
+    try expectSyntax("a: \"\\UFFFFFFFF\"", 1, 5, "invalid Unicode code point in escape");
+    try expectSyntax("a: \"x\\\n\"", 1, 6, "line continuations are not supported in quoted strings");
+    try expectSyntax("\"a\": 1\n'a': 2\n", 2, 1, "duplicate key 'a'");
+    try expectSyntax("\"\": 1\n", 1, 1, "empty mapping key");
 }
 
 test "block mapping" {
@@ -670,10 +809,11 @@ test "fuzz: YAML-like token soup" {
 /// Inputs assembled from YAML fragments so the fuzzer reaches deep structure.
 fn fuzzTokens(_: void, smith: *testing.Smith) anyerror!void {
     const vocab = [_][]const u8{
-        "a",    "b",   ":",    ": ",           "- ", "-",  " ",    "  ",     "\n",    "\n  ",
-        "#c",   " #c", "---",  "...",          "~",  "\t", "\r\n", "x: y\n", "- z\n", "  - w\n",
-        "k:\n", "\"",  "'",    "[",            "{",  "|",  ">",    "&a",     "*a",    "!t",
-        "?",    "? ",  "null", "\xEF\xBB\xBF", "%",  "@",  ",",
+        "a",    "b",       ":",    ": ",           "- ", "-",  " ",    "  ",     "\n",      "\n  ",
+        "#c",   " #c",     "---",  "...",          "~",  "\t", "\r\n", "x: y\n", "- z\n",   "  - w\n",
+        "k:\n", "\"",      "'",    "[",            "{",  "|",  ">",    "&a",     "*a",      "!t",
+        "?",    "? ",      "null", "\xEF\xBB\xBF", "%",  "@",  ",",    "\\",     "\\u00e9", "\\x4",
+        "''",   "\"k\": ", "'v'",
     };
     var buf: [512]u8 = undefined;
     var len: usize = 0;
