@@ -6,6 +6,7 @@ pub const version: []const u8 = build_options.version;
 
 pub const cli = @import("cli.zig");
 pub const yaml = @import("yaml.zig");
+pub const suggest = @import("suggest.zig");
 
 test {
     std.testing.refAllDecls(@This());
