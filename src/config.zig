@@ -18,6 +18,25 @@ pub const Error = error{ Syntax, Invalid } || Allocator.Error;
 pub const Text = struct {
     value: []const u8,
     pos: Pos,
+    style: yaml.Style = .plain,
+    /// Content indentation of block scalars (see `locate`).
+    indent: usize = 0,
+
+    /// File position of byte `offset` of `value`. Exact for plain values
+    /// and literal blocks; approximate after escapes or folding.
+    pub fn locate(t: Text, offset: usize) Pos {
+        const before = t.value[0..@min(offset, t.value.len)];
+        switch (t.style) {
+            .plain => return .{ .line = t.pos.line, .col = t.pos.col + before.len },
+            .single_quoted, .double_quoted => return .{ .line = t.pos.line, .col = t.pos.col + 1 + before.len },
+            .literal, .folded => {
+                // Content starts on the line after the `|` or `>` header.
+                const newlines = std.mem.countScalar(u8, before, '\n');
+                const line_start = if (std.mem.findScalarLast(u8, before, '\n')) |i| i + 1 else 0;
+                return .{ .line = t.pos.line + 1 + newlines, .col = t.indent + 1 + before.len - line_start };
+            },
+        }
+    }
 };
 
 /// A value that may differ per platform: either one value for every
@@ -303,7 +322,7 @@ const Decoder = struct {
 
     fn text(d: *Decoder, node: yaml.Node, what: []const u8) Error!Text {
         return switch (node.value) {
-            .scalar => |s| .{ .value = s.text, .pos = node.pos },
+            .scalar => |s| .{ .value = s.text, .pos = node.pos, .style = s.style, .indent = s.indent },
             else => d.fail(node.pos, "{s} must be a string, found {s}", .{ what, kindName(node) }),
         };
     }
@@ -1186,6 +1205,26 @@ test "secret errors" {
     try expectInvalid(p ++ "    macos: { keychian: {} }\n", 3, 14, "unknown key 'keychian' in secret source (did you mean 'keychain'?)");
     try expectInvalid("secrets:\n  my-secret:\n    command: x\n", 2, 3, "invalid secret name 'my-secret' (use letters, digits and '_', not starting with a digit)");
     try expectInvalid("secrets:\n  s: op://x\n", 2, 6, "a secret must be a mapping, found a string");
+}
+
+test "locate offsets inside values" {
+    var t = try expectConfig(
+        \\actions:
+        \\  - file: ~/{{ x }}
+        \\    owner: "{{ y }}"
+        \\    content: |
+        \\      line one
+        \\        {{ z }}
+    );
+    defer t.deinit();
+    const f = t.config.profiles[0].actions[0].kind.file;
+    // `{{` of each template.
+    try testing.expectEqual(Pos{ .line = 2, .col = 13 }, f.path.locate(2));
+    try testing.expectEqual(Pos{ .line = 3, .col = 13 }, f.owner.?.locate(0));
+    const content = f.content.?;
+    const brace = std.mem.find(u8, content.value, "{{").?;
+    try testing.expectEqual(Pos{ .line = 6, .col = 9 }, content.locate(brace));
+    try testing.expectEqual(Pos{ .line = 5, .col = 7 }, content.locate(0));
 }
 
 test "delete action" {

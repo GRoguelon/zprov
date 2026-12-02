@@ -21,6 +21,8 @@ pub const Style = enum { plain, single_quoted, double_quoted, literal, folded };
 pub const Scalar = struct {
     text: []const u8,
     style: Style,
+    /// Column (0-based) where the content lines of a block scalar start.
+    indent: usize = 0,
 };
 
 pub const Entry = struct {
@@ -605,7 +607,7 @@ const Parser = struct {
             try out.append(p.arena, '\n');
         }
         const style: Style = if (literal) .literal else .folded;
-        return .{ .pos = start, .value = .{ .scalar = .{ .text = out.items, .style = style } } };
+        return .{ .pos = start, .value = .{ .scalar = .{ .text = out.items, .style = style, .indent = indent } } };
     }
 
     /// Indentation of the first non-blank line ahead, or `min` when that line
