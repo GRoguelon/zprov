@@ -11,6 +11,7 @@ pub const platform = @import("platform.zig");
 pub const facts = @import("facts.zig");
 pub const config = @import("config.zig");
 pub const resolve = @import("resolve.zig");
+pub const template = @import("template.zig");
 pub const app = @import("app.zig");
 
 test {
