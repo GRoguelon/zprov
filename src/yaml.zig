@@ -1,8 +1,9 @@
 //! YAML subset parser for zprov configuration files (docs/SPEC.md §8).
 //!
-//! Supported: block and flow mappings and sequences, plain and quoted scalars,
-//! comments and multiple documents separated by `---`. Every node carries its source
-//! position so later stages can report `line:col` errors.
+//! Supported: block and flow mappings and sequences; plain, quoted and block
+//! (`|`, `>`) scalars; comments; multiple documents separated by `---`.
+//! Every node carries its source position so later stages can report
+//! `line:col` errors.
 //!
 //! Scalars are kept as text: interpreting `true`, numbers or modes is left to
 //! the schema layer, which avoids YAML 1.1 surprises (`no` becoming false).
@@ -250,14 +251,16 @@ const Parser = struct {
         const line = try p.nextLine();
         if (line.kind != .content or line.indent < min_indent) return .{ .pos = empty_pos, .value = .null };
         p.i += line.indent;
-        return p.parseBlockContent(line.indent);
+        return p.parseBlockContent(line.indent, if (min_indent == 0) null else min_indent - 1);
     }
 
     /// Cursor is on the first character of a node starting at column `ind`.
-    fn parseBlockContent(p: *Parser, ind: usize) Error!Node {
+    /// `parent` is the indentation of the enclosing block (null at top level);
+    /// block scalar content must be indented further.
+    fn parseBlockContent(p: *Parser, ind: usize, parent: ?usize) Error!Node {
         if (p.isSeqIndicator()) return p.parseBlockSeq(ind);
         if (try p.looksLikeKey()) return p.parseBlockMap(ind);
-        return p.parseInlineValue();
+        return p.parseInlineValue(parent);
     }
 
     fn looksLikeKey(p: *Parser) Error!bool {
@@ -326,7 +329,7 @@ const Parser = struct {
             return p.parseBlockNode(ind + 1, dash);
         }
         // Compact form: `- key: value` or `- - nested`, indented at this column.
-        return p.parseBlockContent(p.i - p.line_start);
+        return p.parseBlockContent(p.i - p.line_start, ind);
     }
 
     fn parseBlockMap(p: *Parser, ind: usize) Error!Node {
@@ -356,14 +359,14 @@ const Parser = struct {
         p.skipInlineSpace();
         if (!p.atValueEnd()) {
             if (p.isSeqIndicator()) return p.fail("a sequence cannot start on the same line as its key", .{});
-            return p.parseInlineValue();
+            return p.parseInlineValue(ind);
         }
         try p.expectLineEnd();
         const line = try p.nextLine();
         if (line.kind == .content) {
             if (line.indent > ind) {
                 p.i += line.indent;
-                return p.parseBlockContent(line.indent);
+                return p.parseBlockContent(line.indent, ind);
             }
             if (line.indent == ind) {
                 // Sequences may sit at the key's indentation.
@@ -376,7 +379,7 @@ const Parser = struct {
     }
 
     /// A value that fits on the current line.
-    fn parseInlineValue(p: *Parser) Error!Node {
+    fn parseInlineValue(p: *Parser, parent: ?usize) Error!Node {
         const c = p.peek().?;
         try p.rejectUnsupported(c);
         switch (c) {
@@ -386,7 +389,7 @@ const Parser = struct {
                 try p.expectLineEnd();
                 return node;
             },
-            '|', '>' => return p.fail("block scalars are not supported yet", .{}),
+            '|', '>' => return p.parseBlockScalar(parent),
             else => return p.parsePlain(),
         }
     }
@@ -524,6 +527,99 @@ const Parser = struct {
         }
         p.i += 1;
         return .{ .pos = start, .value = .{ .map = try entries.toOwnedSlice(p.arena) } };
+    }
+
+    /// Literal (`|`) or folded (`>`) block scalar, with optional chomping
+    /// (`-` strip, `+` keep) and indentation (1-9) indicators. Content lines
+    /// must be indented more than `parent`.
+    fn parseBlockScalar(p: *Parser, parent: ?usize) Error!Node {
+        const start = p.pos();
+        const literal = p.peek() == '|';
+        p.i += 1;
+        var chomp: ?enum { strip, keep } = null;
+        var explicit: ?usize = null;
+        while (p.peek()) |c| {
+            switch (c) {
+                '-', '+' => {
+                    if (chomp != null) return p.fail("invalid block scalar header", .{});
+                    chomp = if (c == '-') .strip else .keep;
+                },
+                '1'...'9' => {
+                    if (explicit != null) return p.fail("invalid block scalar header", .{});
+                    explicit = c - '0';
+                },
+                else => break,
+            }
+            p.i += 1;
+        }
+        if (!p.isWsAt(0)) return p.fail("invalid block scalar header", .{});
+        try p.expectLineEnd();
+
+        const min = if (parent) |n| n + 1 else 0;
+        const indent = if (explicit) |m| (if (parent) |n| n + m else m - 1) else p.detectIndent(min);
+
+        // Collect content lines with the indentation removed; blank lines are "".
+        var lines: std.ArrayList([]const u8) = .empty;
+        while (p.i < p.src.len) {
+            const line_end = std.mem.findScalarPos(u8, p.src, p.i, '\n') orelse p.src.len;
+            const line = p.src[p.i..line_end];
+            var spaces: usize = 0;
+            while (spaces < line.len and line[spaces] == ' ') spaces += 1;
+            if (spaces == line.len) {
+                try lines.append(p.arena, "");
+            } else {
+                if (spaces < indent) break;
+                if (indent == 0 and (isMarker(line, "---") or isMarker(line, "..."))) break;
+                try lines.append(p.arena, line[indent..]);
+            }
+            p.i = line_end;
+            if (p.i < p.src.len) p.newline();
+        }
+
+        var out: std.ArrayList(u8) = .empty;
+        var empty_run: usize = 0;
+        var last: enum { none, normal, more } = .none;
+        for (lines.items) |line| {
+            if (line.len == 0) {
+                empty_run += 1;
+                continue;
+            }
+            const kind: @TypeOf(last) = if (isBlank(line[0])) .more else .normal;
+            if (last == .none) {
+                try out.appendNTimes(p.arena, '\n', empty_run);
+            } else if (!literal and last == .normal and kind == .normal) {
+                // Folding: a single line break becomes a space; each empty
+                // line in between becomes a newline.
+                if (empty_run == 0) try out.append(p.arena, ' ') else try out.appendNTimes(p.arena, '\n', empty_run);
+            } else {
+                try out.appendNTimes(p.arena, '\n', empty_run + 1);
+            }
+            try out.appendSlice(p.arena, line);
+            last = kind;
+            empty_run = 0;
+        }
+        if (chomp) |c| switch (c) {
+            .strip => {},
+            .keep => try out.appendNTimes(p.arena, '\n', empty_run + @intFromBool(last != .none)),
+        } else if (last != .none) {
+            try out.append(p.arena, '\n');
+        }
+        const style: Style = if (literal) .literal else .folded;
+        return .{ .pos = start, .value = .{ .scalar = .{ .text = out.items, .style = style } } };
+    }
+
+    /// Indentation of the first non-blank line ahead, or `min` when that line
+    /// is less indented (the block scalar is then empty).
+    fn detectIndent(p: *const Parser, min: usize) usize {
+        var j = p.i;
+        while (j < p.src.len) {
+            var spaces: usize = 0;
+            while (j + spaces < p.src.len and p.src[j + spaces] == ' ') spaces += 1;
+            const k = j + spaces;
+            if (k < p.src.len and p.src[k] != '\n') return @max(spaces, min);
+            j = k + 1;
+        }
+        return min;
     }
 
     /// Parse a single- or double-quoted scalar, which must end on its line.
@@ -808,6 +904,83 @@ test "flow collection errors" {
     try expectYaml("a: \"{{ vars.email }}\"", "{a:\"{{ vars.email }}\"}");
 }
 
+test "literal block scalars" {
+    try expectYaml(
+        \\script: |
+        \\  line1
+        \\    indented
+        \\  # not a comment
+        \\
+        \\  line3
+        \\
+        \\next: x
+    , "{script:\"line1\\n  indented\\n# not a comment\\n\\nline3\\n\",next:\"x\"}");
+    try expectYaml("a: |\n\n  x\n", "{a:\"\\nx\\n\"}");
+    try expectYaml("a: | # header comment\n  x\n", "{a:\"x\\n\"}");
+}
+
+test "chomping indicators" {
+    try expectYaml("a: |\n  x\n\n\nb: 1\n", "{a:\"x\\n\",b:\"1\"}");
+    try expectYaml("a: |-\n  x\n\n\nb: 1\n", "{a:\"x\",b:\"1\"}");
+    try expectYaml("a: |+\n  x\n\n\nb: 1\n", "{a:\"x\\n\\n\\n\",b:\"1\"}");
+    try expectYaml("a: |\n  x", "{a:\"x\\n\"}");
+    try expectYaml("a: >-\n  x\n  y\n", "{a:\"x y\"}");
+    try expectYaml("a: |-2\n    x\n", "{a:\"  x\"}");
+    try expectYaml("a: |2-\n    x\n", "{a:\"  x\"}");
+}
+
+test "folded block scalars" {
+    try expectYaml(
+        \\a: >
+        \\  one
+        \\  two
+        \\
+        \\  three
+        \\    more
+        \\  four
+    , "{a:\"one two\\nthree\\n  more\\nfour\\n\"}");
+}
+
+test "empty block scalars" {
+    try expectYaml("a: |\nb: 1\n", "{a:\"\",b:\"1\"}");
+    try expectYaml("a: >-\n", "{a:\"\"}");
+    try expectYaml("a: |+\n\n\nb: 1\n", "{a:\"\\n\\n\",b:\"1\"}");
+}
+
+test "block scalars in sequences and documents" {
+    try expectYaml("- |\n  x\n- y\n", "[\"x\\n\",\"y\"]");
+    try expectYaml(
+        \\actions:
+        \\  - run: |
+        \\      echo hi
+        \\    id: x
+    , "{actions:[{run:\"echo hi\\n\",id:\"x\"}]}");
+    try expectYaml("|\n text\n", "\"text\\n\"");
+    try expectYaml("|\nfoo\n---\nbar\n", "\"foo\\n\" --- \"bar\"");
+}
+
+test "template content in a block scalar" {
+    try expectYaml(
+        \\- file: ~/.gitconfig
+        \\  template: true
+        \\  content: |
+        \\    [user]
+        \\      email = {{ vars.email }}
+        \\    {% if facts.os == "macos" %}
+        \\    [credential]
+        \\      helper = osxkeychain
+        \\    {% endif %}
+    , "[{file:\"~/.gitconfig\",template:\"true\",content:\"[user]\\n  email = {{ vars.email }}\\n{% if facts.os == \\\"macos\\\" %}\\n[credential]\\n  helper = osxkeychain\\n{% endif %}\\n\"}]");
+}
+
+test "block scalar errors" {
+    try expectSyntax("a: |x\n", 1, 5, "invalid block scalar header");
+    try expectSyntax("a: |--\n", 1, 6, "invalid block scalar header");
+    try expectSyntax("a: |0\n", 1, 5, "invalid block scalar header");
+    try expectSyntax("a: |12\n", 1, 6, "invalid block scalar header");
+    try expectSyntax("a: | x\n", 1, 6, "unexpected 'x', expected end of line");
+}
+
 test "block mapping" {
     try expectYaml(
         \\profile: default
@@ -985,11 +1158,12 @@ test "fuzz: YAML-like token soup" {
 /// Inputs assembled from YAML fragments so the fuzzer reaches deep structure.
 fn fuzzTokens(_: void, smith: *testing.Smith) anyerror!void {
     const vocab = [_][]const u8{
-        "a",    "b",       ":",    ": ",           "- ", "-",      " ",      "  ",     "\n",      "\n  ",
-        "#c",   " #c",     "---",  "...",          "~",  "\t",     "\r\n",   "x: y\n", "- z\n",   "  - w\n",
-        "k:\n", "\"",      "'",    "[",            "{",  "|",      ">",      "&a",     "*a",      "!t",
-        "?",    "? ",      "null", "\xEF\xBB\xBF", "%",  "@",      ",",      "\\",     "\\u00e9", "\\x4",
-        "''",   "\"k\": ", "'v'",  "]",            "}",  "[a, b]", "{k: v}", "{{",
+        "a",    "b",        ":",      ": ",           "- ", "-",      " ",      "  ",     "\n",      "\n  ",
+        "#c",   " #c",      "---",    "...",          "~",  "\t",     "\r\n",   "x: y\n", "- z\n",   "  - w\n",
+        "k:\n", "\"",       "'",      "[",            "{",  "|",      ">",      "&a",     "*a",      "!t",
+        "?",    "? ",       "null",   "\xEF\xBB\xBF", "%",  "@",      ",",      "\\",     "\\u00e9", "\\x4",
+        "''",   "\"k\": ",  "'v'",    "]",            "}",  "[a, b]", "{k: v}", "{{",     "|-",      ">+",
+        "|2",   "  text\n", "a: |\n",
     };
     var buf: [512]u8 = undefined;
     var len: usize = 0;
