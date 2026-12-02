@@ -8,6 +8,7 @@ pub const cli = @import("cli.zig");
 pub const yaml = @import("yaml.zig");
 pub const suggest = @import("suggest.zig");
 pub const platform = @import("platform.zig");
+pub const config = @import("config.zig");
 
 test {
     std.testing.refAllDecls(@This());
