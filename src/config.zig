@@ -82,6 +82,45 @@ pub const Edit = struct {
     };
 };
 
+/// A command: a string run through `/bin/sh -c`, or an argv list run
+/// directly.
+pub const Command = union(enum) {
+    shell: Text,
+    argv: []const Text,
+};
+
+pub const Run = struct {
+    command: Command,
+    cwd: ?Text = null,
+    env: []const EnvVar = &.{},
+    /// Skip when this path exists.
+    creates: ?Text = null,
+    /// Skip when this command exits 0.
+    skip_if: ?Command = null,
+    /// Run only when this command exits 0.
+    run_if: ?Command = null,
+
+    pub const EnvVar = struct {
+        name: []const u8,
+        pos: Pos,
+        value: Text,
+    };
+};
+
+pub const Service = struct {
+    name: ByPlatform(Text),
+    state: State = .running,
+    /// Start at boot / login; null leaves it unmanaged.
+    enabled: ?bool = null,
+    scope: Scope = .system,
+
+    pub const State = enum { running, stopped };
+    pub const Scope = enum { system, user };
+};
+
+/// What the selectors of an override map choose between.
+pub const Purpose = enum { packages, services };
+
 pub const Delete = struct {
     path: Text,
     recursive: bool = false,
@@ -96,7 +135,7 @@ pub const Action = struct {
     sudo: Sudo = .auto,
     kind: Kind,
 
-    pub const Type = enum { install, uninstall, file, edit, delete };
+    pub const Type = enum { install, uninstall, file, edit, delete, run, service };
 
     pub const Kind = union(Type) {
         install: Packages,
@@ -104,6 +143,8 @@ pub const Action = struct {
         file: File,
         edit: Edit,
         delete: Delete,
+        run: Run,
+        service: Service,
     };
 };
 
@@ -288,6 +329,20 @@ const Decoder = struct {
         };
     }
 
+    /// A selector in an override map: its qualifier must make sense for
+    /// what the map chooses (no `linux.systemd` for packages).
+    fn selectorFor(d: *Decoder, purpose: Purpose, text_value: []const u8, pos: Pos) Error!platform.Selector {
+        const s = try d.selector(text_value, pos);
+        const q = s.qualifier orelse return s;
+        switch (purpose) {
+            .packages => if (q.kind == .service_manager)
+                return d.fail(pos, "'{f}' selects a service manager, not a package manager", .{s}),
+            .services => if (q.kind == .package_manager and !std.mem.eql(u8, q.name, "brew"))
+                return d.fail(pos, "'{f}' selects a package manager; services use systemd, launchd or brew", .{s}),
+        }
+        return s;
+    }
+
     fn selectorList(d: *Decoder, node: yaml.Node) Error![]const platform.Selector {
         const list = try d.textList(node, "'platforms'");
         if (list.len == 0) return d.fail(node.pos, "'platforms' must not be empty", .{});
@@ -305,6 +360,7 @@ const Decoder = struct {
         comptime T: type,
         node: yaml.Node,
         what: []const u8,
+        comptime purpose: Purpose,
         comptime decode: fn (*Decoder, yaml.Node, []const u8) Error!T,
     ) Error!ByPlatform(T) {
         const Choice = ByPlatform(T).Choice;
@@ -313,7 +369,7 @@ const Decoder = struct {
             .map => |entries| {
                 const choices = try d.arena.alloc(Choice, entries.len);
                 for (entries, choices) |e, *c| c.* = .{
-                    .selector = try d.selector(e.key, e.key_pos),
+                    .selector = try d.selectorFor(purpose, e.key, e.key_pos),
                     .pos = e.key_pos,
                     .value = if (e.value.value == .null) null else try decode(d, e.value, what),
                 };
@@ -406,6 +462,8 @@ const Decoder = struct {
             .file => .{ .file = try d.file(te, rest.items) },
             .edit => .{ .edit = try d.edit(te, rest.items) },
             .delete => .{ .delete = try d.delete(te, rest.items) },
+            .run => .{ .run = try d.run(te, rest.items) },
+            .service => .{ .service = try d.service(te, rest.items) },
         };
         return a;
     }
@@ -438,7 +496,7 @@ const Decoder = struct {
     fn packages(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!Packages {
         const t = std.meta.stringToEnum(Action.Type, te.key).?;
         if (rest.len > 0) return d.unknownKey(rest[0], comptime names(Common), if (t == .install) "'install' action" else "'uninstall' action");
-        return d.byPlatform([]const Text, te.value, "package name", packageList);
+        return d.byPlatform([]const Text, te.value, "package name", .packages, packageList);
     }
 
     fn delete(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!Delete {
@@ -448,6 +506,70 @@ const Decoder = struct {
             .recursive => out.recursive = try d.boolean(e.value, "'recursive'"),
         };
         return out;
+    }
+
+    fn command(d: *Decoder, node: yaml.Node, what: []const u8) Error!Command {
+        switch (node.value) {
+            .scalar => return .{ .shell = try d.nonEmptyText(node, what) },
+            .seq => |items| {
+                if (items.len == 0) return d.fail(node.pos, "{s} must not be empty", .{what});
+                const argv = try d.arena.alloc(Text, items.len);
+                for (items, argv) |item, *a| a.* = try d.text(item, what);
+                if (argv[0].value.len == 0) return d.fail(argv[0].pos, "{s}: the program name must not be empty", .{what});
+                return .{ .argv = argv };
+            },
+            else => return d.fail(node.pos, "{s} must be a string or a list of strings, found {s}", .{ what, kindName(node) }),
+        }
+    }
+
+    fn run(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!Run {
+        var out: Run = .{ .command = try d.command(te.value, "'run' command") };
+        const K = enum { cwd, env, creates, skip_if, run_if };
+        for (rest) |e| switch (try d.fieldKey(K, e, .run)) {
+            .cwd => out.cwd = try d.nonEmptyText(e.value, "'cwd'"),
+            .env => out.env = try d.env(e.value),
+            .creates => out.creates = try d.nonEmptyText(e.value, "'creates'"),
+            .skip_if => out.skip_if = try d.command(e.value, "'skip_if'"),
+            .run_if => out.run_if = try d.command(e.value, "'run_if'"),
+        };
+        return out;
+    }
+
+    fn env(d: *Decoder, node: yaml.Node) Error![]const Run.EnvVar {
+        const entries = try d.map(node, "'env'");
+        const out = try d.arena.alloc(Run.EnvVar, entries.len);
+        for (entries, out) |e, *v| {
+            if (!isIdentifier(e.key))
+                return d.fail(e.key_pos, "invalid environment variable name '{s}'", .{e.key});
+            v.* = .{ .name = e.key, .pos = e.key_pos, .value = try d.text(e.value, "an environment variable value") };
+        }
+        return out;
+    }
+
+    fn service(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!Service {
+        var out: Service = .{ .name = try d.byPlatform(Text, te.value, "service name", .services, serviceName) };
+        const K = enum { state, enabled, scope };
+        for (rest) |e| switch (try d.fieldKey(K, e, .service)) {
+            .state => {
+                const t = try d.text(e.value, "'state'");
+                out.state = std.meta.stringToEnum(Service.State, t.value) orelse
+                    return d.fail(e.value.pos, "'state' must be running or stopped", .{});
+            },
+            .enabled => out.enabled = try d.boolean(e.value, "'enabled'"),
+            .scope => {
+                const t = try d.text(e.value, "'scope'");
+                out.scope = std.meta.stringToEnum(Service.Scope, t.value) orelse
+                    return d.fail(e.value.pos, "'scope' must be system or user", .{});
+            },
+        };
+        return out;
+    }
+
+    fn serviceName(d: *Decoder, node: yaml.Node, what: []const u8) Error!Text {
+        const t = try d.nonEmptyText(node, what);
+        if (std.mem.findAny(u8, t.value, " \t\n") != null)
+            return d.fail(t.pos, "{s} '{s}' contains whitespace", .{ what, t.value });
+        return t;
     }
 
     /// File mode as an octal string: "644", "0644" or "1777".
@@ -793,6 +915,87 @@ test "edit errors" {
     try expectInvalid(p ++ "    block: text\n", 3, 12, "'block' must be a mapping, found a string");
 }
 
+test "run actions" {
+    var t = try expectConfig(
+        \\actions:
+        \\  - run: curl -fsSL https://mise.run | sh
+        \\    creates: ~/.local/bin/mise
+        \\  - run: mise install
+        \\    cwd: ~/
+        \\    skip_if: mise ls --missing --quiet
+        \\    env:
+        \\      GITHUB_TOKEN: "{{ secrets.github_token }}"
+        \\      DEBUG: 1
+        \\  - run: [defaults, write, com.apple.dock, autohide, -bool, "true"]
+        \\    run_if: [test, -f, x]
+    );
+    defer t.deinit();
+    const actions = t.config.profiles[0].actions;
+    try testing.expectEqualStrings("curl -fsSL https://mise.run | sh", actions[0].kind.run.command.shell.value);
+    try testing.expectEqualStrings("~/.local/bin/mise", actions[0].kind.run.creates.?.value);
+
+    const mise = actions[1].kind.run;
+    try testing.expectEqualStrings("~/", mise.cwd.?.value);
+    try testing.expectEqualStrings("mise ls --missing --quiet", mise.skip_if.?.shell.value);
+    try testing.expectEqualStrings("GITHUB_TOKEN", mise.env[0].name);
+    try testing.expectEqualStrings("{{ secrets.github_token }}", mise.env[0].value.value);
+    try testing.expectEqualStrings("1", mise.env[1].value.value);
+
+    const argv = actions[2].kind.run.command.argv;
+    try testing.expectEqual(@as(usize, 6), argv.len);
+    try testing.expectEqualStrings("-bool", argv[4].value);
+    try testing.expectEqual(@as(usize, 3), actions[2].kind.run.run_if.?.argv.len);
+}
+
+test "run errors" {
+    try expectInvalid("actions:\n  - run: \"\"\n", 2, 10, "'run' command must not be empty");
+    try expectInvalid("actions:\n  - run: []\n", 2, 10, "'run' command must not be empty");
+    try expectInvalid("actions:\n  - run: [\"\", x]\n", 2, 11, "'run' command: the program name must not be empty");
+    try expectInvalid("actions:\n  - run: {a: b}\n", 2, 10, "'run' command must be a string or a list of strings, found a mapping");
+    try expectInvalid("actions:\n  - run: x\n    env: [A]\n", 3, 10, "'env' must be a mapping, found a list");
+    try expectInvalid("actions:\n  - run: x\n    env:\n      MY-VAR: 1\n", 4, 7, "invalid environment variable name 'MY-VAR'");
+    try expectInvalid("actions:\n  - run: x\n    skipif: y\n", 3, 5, "unknown key 'skipif' in 'run' action (did you mean 'skip_if'?)");
+}
+
+test "service actions" {
+    var t = try expectConfig(
+        \\actions:
+        \\  - service:
+        \\      linux.systemd: docker
+        \\      macos.brew: colima
+        \\    state: running
+        \\    enabled: true
+        \\    scope: system
+        \\  - service:
+        \\      macos.launchd: com.example.backup
+        \\    state: stopped
+        \\    scope: user
+        \\  - service: sshd
+    );
+    defer t.deinit();
+    const actions = t.config.profiles[0].actions;
+    const docker = actions[0].kind.service;
+    try testing.expectEqual(@as(usize, 2), docker.name.choices.len);
+    try testing.expectEqualStrings("docker", docker.name.choices[0].value.?.value);
+    try testing.expectEqual(Service.State.running, docker.state);
+    try testing.expectEqual(@as(?bool, true), docker.enabled);
+    const backup = actions[1].kind.service;
+    try testing.expectEqual(Service.State.stopped, backup.state);
+    try testing.expectEqual(Service.Scope.user, backup.scope);
+    try testing.expectEqual(@as(?bool, null), backup.enabled);
+    try testing.expect(actions[2].kind.service.name.choices[0].selector.isDefault());
+}
+
+test "service and selector purpose errors" {
+    try expectInvalid("actions:\n  - service: {linux.apt: x}\n", 2, 15, "'linux.apt' selects a package manager; services use systemd, launchd or brew");
+    try expectInvalid("actions:\n  - install: {linux.systemd: x}\n", 2, 15, "'linux.systemd' selects a service manager, not a package manager");
+    try expectInvalid("actions:\n  - service: x\n    state: started\n", 3, 12, "'state' must be running or stopped");
+    try expectInvalid("actions:\n  - service: x\n    scope: global\n", 3, 12, "'scope' must be system or user");
+    try expectInvalid("actions:\n  - service: x\n    enabled: on\n", 3, 14, "'enabled' must be true or false");
+    try expectInvalid("actions:\n  - service: my service\n", 2, 14, "service name 'my service' contains whitespace");
+    try expectInvalid("actions:\n  - service:\n", 2, 5, "missing service name");
+}
+
 test "delete action" {
     var t = try expectConfig(
         \\actions:
@@ -826,7 +1029,7 @@ test "profile errors" {
 test "action errors" {
     try expectInvalid("actions:\n  - git\n", 2, 5, "an action must be a mapping, found a string");
     try expectInvalid("actions:\n  - instal: git\n", 2, 5, "unknown key 'instal' in action (did you mean 'install'?)");
-    try expectInvalid("actions:\n  - id: x\n", 2, 5, "action has no type (expected one of install, uninstall, file, edit or delete)");
+    try expectInvalid("actions:\n  - id: x\n", 2, 5, "action has no type (expected one of install, uninstall, file, edit, delete, run or service)");
     try expectInvalid("actions:\n  - install: git\n    delete: x\n", 3, 5, "action has two types, 'install' and 'delete'");
     try expectInvalid("actions:\n  - install: git\n    recursive: true\n", 3, 5, "unknown key 'recursive' in 'install' action");
     try expectInvalid("actions:\n  - delete: x\n    recursiv: true\n", 3, 5, "unknown key 'recursiv' in 'delete' action (did you mean 'recursive'?)");
@@ -854,15 +1057,18 @@ test "fuzz: config fragments never crash the decoder" {
 
 fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
     const vocab = [_][]const u8{
-        "profile: ", "description: ",              "extends: ", "vars:\n",     "actions:\n",   "---\n",
-        "  - ",      "    ",                       "install: ", "uninstall: ", "delete: ",     "id: ",
-        "name: ",    "platforms: ",                "when: ",    "sudo: ",      "recursive: ",  "git",
-        "[a, b]",    "{linux.apt: x, default: ~}", "macos",     "linux.atp",   "true",         "auto",
-        "~",         "\n",                         "x: y\n",    "pro",         "a b",          "\"\"",
-        "[]",        "{}",                         "default",   ": ",          "  email: e\n", "file: ",
-        "edit: ",    "content: |\n      x\n",      "mode: ",    "\"0644\"",    "type: ",       "link",
-        "directory", "target: ",                   "source: ",  "template: ",  "lines: ",      "replace:\n",
-        "- match: ", "with: ",                     "block:\n",  "marker: ",    "absent: ",     "comment: ",
+        "profile: ",                         "description: ",              "extends: ", "vars:\n",            "actions:\n",   "---\n",
+        "  - ",                              "    ",                       "install: ", "uninstall: ",        "delete: ",     "id: ",
+        "name: ",                            "platforms: ",                "when: ",    "sudo: ",             "recursive: ",  "git",
+        "[a, b]",                            "{linux.apt: x, default: ~}", "macos",     "linux.atp",          "true",         "auto",
+        "~",                                 "\n",                         "x: y\n",    "pro",                "a b",          "\"\"",
+        "[]",                                "{}",                         "default",   ": ",                 "  email: e\n", "file: ",
+        "edit: ",                            "content: |\n      x\n",      "mode: ",    "\"0644\"",           "type: ",       "link",
+        "directory",                         "target: ",                   "source: ",  "template: ",         "lines: ",      "replace:\n",
+        "- match: ",                         "with: ",                     "block:\n",  "marker: ",           "absent: ",     "comment: ",
+        "run: ",                             "service: ",                  "cwd: ",     "env:\n      A: b\n", "creates: ",    "skip_if: ",
+        "run_if: ",                          "state: ",                    "running",   "enabled: ",          "scope: ",      "user",
+        "{linux.systemd: d, macos.brew: c}", "[ls, -l]",
     };
     var buf: [512]u8 = undefined;
     var len: usize = 0;
