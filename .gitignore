@@ -1,0 +1,6 @@
+# Zig build outputs
+zig-out/
+.zig-cache/
+
+# Personal Claude Code settings
+.claude/settings.local.json
