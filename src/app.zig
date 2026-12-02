@@ -7,6 +7,7 @@ const cli = @import("cli.zig");
 const config = @import("config.zig");
 const resolve = @import("resolve.zig");
 const yaml = @import("yaml.zig");
+const facts_mod = @import("facts.zig");
 
 /// Configuration files larger than this are rejected.
 const max_config_size = 16 * 1024 * 1024;
@@ -32,6 +33,7 @@ pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
     return switch (opts.command) {
         .validate => validate(ctx, opts),
         .list => list(ctx, opts),
+        .facts => facts(ctx, opts),
         else => unreachable,
     };
 }
@@ -86,6 +88,41 @@ fn list(ctx: Context, opts: cli.Options) !cli.ExitCode {
         try w.writeByte('\n');
     }
     return .ok;
+}
+
+fn facts(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const f = try facts_mod.detectSystem(ctx.arena, ctx.io, ctx.environ);
+    if (opts.ui == .json) {
+        try ctx.stdout.print("{f}\n", .{std.json.fmt(f, .{ .whitespace = .indent_2 })});
+    } else {
+        try writeFacts(ctx.stdout, f);
+    }
+    return .ok;
+}
+
+/// `name  value` lines, one per fact, as referenced in templates
+/// (`facts.<name>`). Missing values print as `-`.
+pub fn writeFacts(w: *Io.Writer, f: facts_mod.Facts) Io.Writer.Error!void {
+    const info = @typeInfo(facts_mod.Facts).@"struct";
+    var width: usize = 0;
+    inline for (info.field_names) |name| width = @max(width, name.len);
+    inline for (info.field_names) |name| {
+        const value = @field(f, name);
+        try w.writeAll(name);
+        try w.splatByteAll(' ', width - name.len + 2);
+        switch (@TypeOf(value)) {
+            []const u8 => try w.writeAll(if (value.len == 0) "-" else value),
+            ?[]const u8 => try w.writeAll(value orelse "-"),
+            bool => try w.writeAll(if (value) "true" else "false"),
+            @import("platform.zig").Os => try w.writeAll(@tagName(value)),
+            []const []const u8 => {
+                if (value.len == 0) try w.writeAll("-");
+                for (value, 0..) |item, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", item });
+            },
+            else => @compileError("no rendering for fact '" ++ name ++ "'"),
+        }
+        try w.writeByte('\n');
+    }
 }
 
 fn plural(n: usize) []const u8 {
@@ -304,6 +341,41 @@ test "describe actions" {
     try expectDescribe("actions:\n  - run: |\n      echo a\n      echo b\n", "echo a…");
     try expectDescribe("actions:\n  - run: [ls, -l]\n", "ls, -l");
     try expectDescribe("actions:\n  - service: {linux.systemd: docker}\n", "linux.systemd: docker");
+}
+
+test "write facts" {
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try writeFacts(&out.writer, .{
+        .os = .linux,
+        .os_version = "6.8.0",
+        .distro = "ubuntu",
+        .distro_version = "24.04",
+        .distro_like = &.{"debian"},
+        .arch = "x86_64",
+        .wsl = true,
+        .pkg = "apt",
+        .pkg_managers = &.{ "apt", "dnf" },
+        .hostname = "box",
+        .user = "me",
+        .home = "/home/me",
+    });
+    try testing.expectEqualStrings(
+        \\os              linux
+        \\os_version      6.8.0
+        \\distro          ubuntu
+        \\distro_version  24.04
+        \\distro_like     debian
+        \\arch            x86_64
+        \\wsl             true
+        \\pkg             apt
+        \\pkg_managers    apt, dnf
+        \\service         -
+        \\hostname        box
+        \\user            me
+        \\home            /home/me
+        \\
+    , out.written());
 }
 
 test "fuzz: report never crashes" {

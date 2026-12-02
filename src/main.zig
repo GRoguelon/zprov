@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !u8 {
     switch (opts.command) {
         .help => try stdout.writeAll(cli.usage),
         .version => try stdout.print("zprov {s}\n", .{zprov.version}),
-        .validate, .list => {
+        .validate, .list, .facts => {
             const code = try zprov.app.run(.{
                 .arena = arena,
                 .io = init.io,
