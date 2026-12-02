@@ -1,0 +1,53 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(zig build)",
+      "Bash(zig build *)",
+      "Bash(zig test *)",
+      "Bash(zig fmt *)",
+      "Bash(zig version)",
+      "Bash(zig env)",
+      "Bash(mise install)",
+      "Bash(./zig-out/bin/zprov)",
+      "Bash(./zig-out/bin/zprov help*)",
+      "Bash(./zig-out/bin/zprov version*)",
+      "Bash(./zig-out/bin/zprov validate *)",
+      "Bash(./zig-out/bin/zprov plan *)",
+      "Bash(./zig-out/bin/zprov list *)",
+      "Bash(./zig-out/bin/zprov facts*)",
+      "Bash(./zig-out/bin/zprov render *)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git show*)",
+      "Bash(git add *)",
+      "Bash(git commit *)"
+    ],
+    "ask": [
+      "Bash(./zig-out/bin/zprov apply*)",
+      "Bash(./zig-out/bin/zprov secrets*)",
+      "Bash(zig build run*apply*)",
+      "Bash(git push*)"
+    ],
+    "deny": [
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git reset --hard*)",
+      "Bash(git rebase*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jq -r '.tool_input.file_path // .tool_response.filePath' | { read -r f; case \"$f\" in *.zig) mise exec -- zig fmt \"$f\";; esac; } 2>/dev/null || true",
+            "statusMessage": "zig fmt"
+          }
+        ]
+      }
+    ]
+  }
+}
