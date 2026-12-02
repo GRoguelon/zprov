@@ -1,7 +1,178 @@
 //! Facts about the machine (docs/SPEC.md §3), detected once at startup and
 //! used by templates, `when:` expressions and platform matching.
+//!
+//! `detect` does all its I/O through a probe so it can be tested against
+//! fake machines; `SystemProbe` is the real one.
 const std = @import("std");
+const builtin = @import("builtin");
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const platform = @import("platform.zig");
+
+pub const Facts = struct {
+    /// macos, linux or windows (WSL reports linux with `wsl = true`).
+    os: platform.Os,
+    os_version: []const u8 = "",
+    distro: []const u8 = "",
+    distro_version: []const u8 = "",
+    distro_like: []const []const u8 = &.{},
+    arch: []const u8,
+    wsl: bool = false,
+    /// Main package manager, used when an action does not say otherwise.
+    pkg: ?[]const u8 = null,
+    /// Every package manager found (`cask` comes with `brew`).
+    pkg_managers: []const []const u8 = &.{},
+    service: ?[]const u8 = null,
+    hostname: []const u8 = "",
+    user: []const u8 = "",
+    home: []const u8 = "",
+};
+
+/// A package manager and the program that proves it is installed.
+const Manager = struct { name: []const u8, program: []const u8 };
+
+const linux_managers = [_]Manager{
+    .{ .name = "apt", .program = "apt-get" },
+    .{ .name = "dnf", .program = "dnf" },
+    .{ .name = "pacman", .program = "pacman" },
+};
+
+const windows_managers = [_]Manager{
+    .{ .name = "winget", .program = "winget" },
+    .{ .name = "choco", .program = "choco" },
+};
+
+/// Preferred package manager per distro family.
+const families = [_]struct { manager: []const u8, distros: []const []const u8 }{
+    .{ .manager = "apt", .distros = &.{ "debian", "ubuntu", "linuxmint", "pop" } },
+    .{ .manager = "dnf", .distros = &.{ "fedora", "rhel", "centos", "rocky", "almalinux" } },
+    .{ .manager = "pacman", .distros = &.{ "arch", "manjaro", "endeavouros" } },
+};
+
+fn preferredManager(distro: []const u8, like: []const []const u8) ?[]const u8 {
+    for (families) |family| {
+        for (family.distros) |d| {
+            if (std.mem.eql(u8, d, distro)) return family.manager;
+            for (like) |l| if (std.mem.eql(u8, d, l)) return family.manager;
+        }
+    }
+    return null;
+}
+
+pub fn archName(arch: std.Target.Cpu.Arch) []const u8 {
+    return switch (arch) {
+        .aarch64 => "arm64",
+        else => @tagName(arch),
+    };
+}
+
+/// Detect the facts of the machine described by `os`/`arch`, using
+/// `probe` for every observation. `probe` provides:
+///   readFile(arena, path) ?[]const u8, exists(path) bool,
+///   findProgram(arena, name) bool, env(name) ?[]const u8,
+///   hostname(arena) []const u8, kernelRelease(arena) []const u8
+pub fn detect(arena: Allocator, os: platform.Os, arch: std.Target.Cpu.Arch, probe: anytype) Allocator.Error!Facts {
+    std.debug.assert(os != .wsl);
+    var f: Facts = .{ .os = os, .arch = archName(arch) };
+    f.user = probe.env("USER") orelse probe.env("LOGNAME") orelse probe.env("USERNAME") orelse "";
+    f.home = probe.env("HOME") orelse probe.env("USERPROFILE") orelse "";
+    f.hostname = probe.hostname(arena);
+
+    var managers: std.ArrayList([]const u8) = .empty;
+    switch (os) {
+        .macos => {
+            if (probe.readFile(arena, "/System/Library/CoreServices/SystemVersion.plist")) |xml|
+                f.os_version = plistProductVersion(xml) orelse "";
+            f.service = "launchd";
+            if (probe.findProgram(arena, "brew")) {
+                try managers.appendSlice(arena, &.{ "brew", "cask" });
+                f.pkg = "brew";
+            }
+        },
+        .linux => {
+            f.os_version = probe.kernelRelease(arena);
+            f.wsl = probe.env("WSL_DISTRO_NAME") != null or isWslKernel(f.os_version);
+            if (probe.readFile(arena, "/etc/os-release") orelse probe.readFile(arena, "/usr/lib/os-release")) |text| {
+                const r = try parseOsRelease(arena, text);
+                f.distro = r.id;
+                f.distro_version = r.version_id;
+                f.distro_like = r.id_like;
+            }
+            if (probe.exists("/run/systemd/system")) f.service = "systemd";
+            for (linux_managers) |m| {
+                if (probe.findProgram(arena, m.program)) try managers.append(arena, m.name);
+            }
+            const preferred = preferredManager(f.distro, f.distro_like);
+            f.pkg = for (managers.items) |m| {
+                if (preferred != null and std.mem.eql(u8, m, preferred.?)) break m;
+            } else if (managers.items.len > 0) managers.items[0] else null;
+        },
+        .windows => {
+            for (windows_managers) |m| {
+                if (probe.findProgram(arena, m.program)) try managers.append(arena, m.name);
+            }
+            if (managers.items.len > 0) f.pkg = managers.items[0];
+        },
+        .wsl => unreachable,
+    }
+    f.pkg_managers = managers.items;
+    return f;
+}
+
+/// Detect the facts of the machine zprov runs on.
+pub fn detectSystem(arena: Allocator, io: Io, environ: *const std.process.Environ.Map) Allocator.Error!Facts {
+    const os: platform.Os = switch (builtin.os.tag) {
+        .macos => .macos,
+        .windows => .windows,
+        else => .linux,
+    };
+    const probe: SystemProbe = .{ .io = io, .environ = environ };
+    return detect(arena, os, builtin.cpu.arch, probe);
+}
+
+pub const SystemProbe = struct {
+    io: Io,
+    environ: *const std.process.Environ.Map,
+
+    pub fn readFile(p: SystemProbe, arena: Allocator, path: []const u8) ?[]const u8 {
+        return Io.Dir.cwd().readFileAlloc(p.io, path, arena, .limited(64 * 1024)) catch null;
+    }
+
+    pub fn exists(p: SystemProbe, path: []const u8) bool {
+        Io.Dir.cwd().access(p.io, path, .{}) catch return false;
+        return true;
+    }
+
+    /// Whether `name` is an executable in one of the `PATH` directories.
+    pub fn findProgram(p: SystemProbe, arena: Allocator, name: []const u8) bool {
+        const path = p.env("PATH") orelse return false;
+        var dirs = std.mem.tokenizeScalar(u8, path, std.fs.path.delimiter);
+        while (dirs.next()) |dir| {
+            const full = std.fs.path.join(arena, &.{ dir, name }) catch return false;
+            Io.Dir.cwd().access(p.io, full, .{ .execute = true }) catch continue;
+            return true;
+        }
+        return false;
+    }
+
+    pub fn env(p: SystemProbe, name: []const u8) ?[]const u8 {
+        const value = p.environ.get(name) orelse return null;
+        return if (value.len == 0) null else value;
+    }
+
+    pub fn hostname(p: SystemProbe, arena: Allocator) []const u8 {
+        if (builtin.os.tag == .windows) return p.env("COMPUTERNAME") orelse "";
+        var buf: [std.posix.HOST_NAME_MAX]u8 = undefined;
+        const name = std.posix.gethostname(&buf) catch return "";
+        return arena.dupe(u8, name) catch "";
+    }
+
+    pub fn kernelRelease(_: SystemProbe, arena: Allocator) []const u8 {
+        if (builtin.os.tag == .windows) return "";
+        const uts = std.posix.uname();
+        return arena.dupe(u8, std.mem.sliceTo(&uts.release, 0)) catch "";
+    }
+};
 
 /// The fields of `/etc/os-release` that zprov uses.
 pub const OsRelease = struct {
@@ -116,6 +287,179 @@ test "wsl kernel detection" {
     try testing.expect(isWslKernel("5.15.153.1-microsoft-standard-WSL2"));
     try testing.expect(isWslKernel("4.4.0-19041-Microsoft"));
     try testing.expect(!isWslKernel("6.8.0-45-generic"));
+}
+
+/// A machine described by literal files, programs and variables.
+const FakeProbe = struct {
+    files: []const [2][]const u8 = &.{},
+    programs: []const []const u8 = &.{},
+    vars: []const [2][]const u8 = &.{},
+    host: []const u8 = "box",
+    kernel: []const u8 = "6.8.0-45-generic",
+
+    fn lookup(pairs: []const [2][]const u8, key: []const u8) ?[]const u8 {
+        for (pairs) |kv| if (std.mem.eql(u8, kv[0], key)) return kv[1];
+        return null;
+    }
+
+    pub fn readFile(p: FakeProbe, _: Allocator, path: []const u8) ?[]const u8 {
+        return lookup(p.files, path);
+    }
+
+    pub fn exists(p: FakeProbe, path: []const u8) bool {
+        return lookup(p.files, path) != null;
+    }
+
+    pub fn findProgram(p: FakeProbe, _: Allocator, name: []const u8) bool {
+        for (p.programs) |prog| if (std.mem.eql(u8, prog, name)) return true;
+        return false;
+    }
+
+    pub fn env(p: FakeProbe, name: []const u8) ?[]const u8 {
+        return lookup(p.vars, name);
+    }
+
+    pub fn hostname(p: FakeProbe, _: Allocator) []const u8 {
+        return p.host;
+    }
+
+    pub fn kernelRelease(p: FakeProbe, _: Allocator) []const u8 {
+        return p.kernel;
+    }
+};
+
+fn expectStrings(expected: []const []const u8, actual: []const []const u8) !void {
+    try testing.expectEqual(expected.len, actual.len);
+    for (expected, actual) |e, a| try testing.expectEqualStrings(e, a);
+}
+
+test "detect macOS with Homebrew" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const f = try detect(arena.allocator(), .macos, .aarch64, FakeProbe{
+        .files = &.{.{ "/System/Library/CoreServices/SystemVersion.plist", "<key>ProductVersion</key> <string>15.2</string>" }},
+        .programs = &.{"brew"},
+        .vars = &.{ .{ "USER", "geoffrey" }, .{ "HOME", "/Users/geoffrey" } },
+        .host = "mac",
+    });
+    try testing.expectEqual(platform.Os.macos, f.os);
+    try testing.expectEqualStrings("15.2", f.os_version);
+    try testing.expectEqualStrings("arm64", f.arch);
+    try testing.expectEqualStrings("brew", f.pkg.?);
+    try expectStrings(&.{ "brew", "cask" }, f.pkg_managers);
+    try testing.expectEqualStrings("launchd", f.service.?);
+    try testing.expectEqualStrings("geoffrey", f.user);
+    try testing.expectEqualStrings("/Users/geoffrey", f.home);
+    try testing.expectEqualStrings("mac", f.hostname);
+    try testing.expect(!f.wsl);
+    try testing.expectEqualStrings("", f.distro);
+}
+
+test "detect macOS without Homebrew" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const f = try detect(arena.allocator(), .macos, .x86_64, FakeProbe{});
+    try testing.expect(f.pkg == null);
+    try testing.expectEqual(@as(usize, 0), f.pkg_managers.len);
+    try testing.expectEqualStrings("x86_64", f.arch);
+    try testing.expectEqualStrings("", f.os_version);
+}
+
+test "detect Ubuntu on WSL" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const f = try detect(arena.allocator(), .linux, .x86_64, FakeProbe{
+        .files = &.{
+            .{ "/etc/os-release", "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n" },
+            .{ "/run/systemd/system", "" },
+        },
+        .programs = &.{"apt-get"},
+        .kernel = "5.15.153.1-microsoft-standard-WSL2",
+        .vars = &.{.{ "LOGNAME", "me" }},
+    });
+    try testing.expectEqual(platform.Os.linux, f.os);
+    try testing.expect(f.wsl);
+    try testing.expectEqualStrings("ubuntu", f.distro);
+    try testing.expectEqualStrings("24.04", f.distro_version);
+    try expectStrings(&.{"debian"}, f.distro_like);
+    try testing.expectEqualStrings("apt", f.pkg.?);
+    try testing.expectEqualStrings("systemd", f.service.?);
+    try testing.expectEqualStrings("me", f.user);
+}
+
+test "detect prefers the distro family's package manager" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rocky = try detect(arena.allocator(), .linux, .x86_64, FakeProbe{
+        .files = &.{.{ "/usr/lib/os-release", "ID=rocky\nID_LIKE=\"rhel centos fedora\"\n" }},
+        .programs = &.{ "apt-get", "dnf" },
+    });
+    try expectStrings(&.{ "apt", "dnf" }, rocky.pkg_managers);
+    try testing.expectEqualStrings("dnf", rocky.pkg.?);
+    try testing.expect(rocky.service == null);
+
+    const unknown = try detect(arena.allocator(), .linux, .aarch64, FakeProbe{
+        .files = &.{.{ "/etc/os-release", "ID=gentoo\n" }},
+        .programs = &.{"pacman"},
+        .vars = &.{.{ "WSL_DISTRO_NAME", "Gentoo" }},
+    });
+    try testing.expectEqualStrings("pacman", unknown.pkg.?);
+    try testing.expect(unknown.wsl);
+
+    const bare = try detect(arena.allocator(), .linux, .aarch64, FakeProbe{});
+    try testing.expect(bare.pkg == null);
+    try testing.expectEqualStrings("", bare.distro);
+}
+
+test "detect Windows" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const f = try detect(arena.allocator(), .windows, .x86_64, FakeProbe{
+        .programs = &.{ "choco", "winget" },
+        .vars = &.{ .{ "USERNAME", "me" }, .{ "USERPROFILE", "C:\\Users\\me" } },
+    });
+    try testing.expectEqualStrings("winget", f.pkg.?);
+    try testing.expectEqualStrings("C:\\Users\\me", f.home);
+    try testing.expect(f.service == null);
+}
+
+test "fuzz: detection on random machines" {
+    try testing.fuzz({}, fuzzDetect, .{});
+}
+
+fn fuzzDetect(_: void, smith: *testing.Smith) anyerror!void {
+    var os_release: [128]u8 = undefined;
+    var kernel: [32]u8 = undefined;
+    const all_programs = [_][]const u8{ "brew", "apt-get", "dnf", "pacman", "choco", "winget" };
+    var programs: [all_programs.len][]const u8 = undefined;
+    var n: usize = 0;
+    for (all_programs) |prog| {
+        if (smith.value(bool)) {
+            programs[n] = prog;
+            n += 1;
+        }
+    }
+    const probe: FakeProbe = .{
+        .files = &.{.{ "/etc/os-release", os_release[0..smith.slice(&os_release)] }},
+        .programs = programs[0..n],
+        .kernel = kernel[0..smith.slice(&kernel)],
+    };
+    const os: platform.Os = switch (smith.valueRangeAtMost(u8, 0, 2)) {
+        0 => .macos,
+        1 => .linux,
+        else => .windows,
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const f = try detect(arena.allocator(), os, .x86_64, probe);
+    try testing.expectEqual(os, f.os);
+    if (f.wsl) try testing.expectEqual(platform.Os.linux, f.os);
+    if (f.pkg) |pkg| {
+        const listed = for (f.pkg_managers) |m| {
+            if (std.mem.eql(u8, m, pkg)) break true;
+        } else false;
+        try testing.expect(listed);
+    } else try testing.expectEqual(@as(usize, 0), f.pkg_managers.len);
 }
 
 test "fuzz: parsers never crash" {
