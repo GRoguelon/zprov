@@ -119,6 +119,92 @@ pub fn detect(arena: Allocator, os: platform.Os, arch: std.Target.Cpu.Arch, prob
     return f;
 }
 
+fn contains(list: []const []const u8, item: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, item)) return true;
+    return false;
+}
+
+/// Whether `s` selects the machine described by `f`.
+pub fn matches(f: Facts, s: platform.Selector) bool {
+    const os = s.os orelse return true;
+    if (os == .wsl) {
+        if (!f.wsl) return false;
+    } else if (os != f.os) return false;
+    const q = s.qualifier orelse return true;
+    return switch (q.kind) {
+        .package_manager => contains(f.pkg_managers, q.name),
+        .service_manager => if (f.service) |svc| std.mem.eql(u8, svc, q.name) else false,
+        .distro => std.mem.eql(u8, f.distro, q.name) or contains(f.distro_like, q.name),
+    };
+}
+
+/// Whether any selector of an action's `platforms:` list selects `f`
+/// (an empty list selects every machine).
+pub fn matchesAny(f: Facts, selectors: []const platform.Selector) bool {
+    if (selectors.len == 0) return true;
+    for (selectors) |s| if (matches(f, s)) return true;
+    return false;
+}
+
+/// Index of the best override for `f`: the most specific matching choice,
+/// the first written on a tie. `choices` items need a `selector` field.
+pub fn choose(choices: anytype, f: Facts) ?usize {
+    var best: ?usize = null;
+    var best_rank: u8 = 0;
+    for (choices, 0..) |c, i| {
+        if (!matches(f, c.selector)) continue;
+        const rank = c.selector.specificity();
+        if (best == null or rank > best_rank) {
+            best = i;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
+/// Facts for `--platform`: the selected platform with typical defaults,
+/// keeping the user's identity. Selecting the current OS without a
+/// qualifier returns `base` unchanged.
+pub fn simulate(arena: Allocator, base: Facts, s: platform.Selector) Allocator.Error!Facts {
+    const target_os: platform.Os = switch (s.os orelse return base) {
+        .wsl => .linux,
+        else => |os| os,
+    };
+    const wsl = s.os == .wsl;
+    var f = base;
+    if (target_os != base.os or wsl != base.wsl) {
+        f = .{ .os = target_os, .wsl = wsl, .arch = base.arch, .hostname = base.hostname, .user = base.user, .home = base.home };
+        switch (target_os) {
+            .macos => {
+                f.pkg = "brew";
+                f.pkg_managers = &.{ "brew", "cask" };
+                f.service = "launchd";
+            },
+            .linux => f.service = "systemd",
+            .windows, .wsl => {},
+        }
+    }
+    const q = s.qualifier orelse return f;
+    switch (q.kind) {
+        .package_manager => {
+            const is_brew = std.mem.eql(u8, q.name, "brew") or std.mem.eql(u8, q.name, "cask");
+            f.pkg = if (is_brew) "brew" else q.name;
+            f.pkg_managers = if (is_brew) &.{ "brew", "cask" } else try arena.dupe([]const u8, &.{q.name});
+        },
+        .service_manager => f.service = q.name,
+        .distro => {
+            f.distro = q.name;
+            f.distro_version = "";
+            f.distro_like = &.{};
+            if (preferredManager(q.name, &.{})) |m| {
+                f.pkg = m;
+                f.pkg_managers = try arena.dupe([]const u8, &.{m});
+            }
+        },
+    }
+    return f;
+}
+
 /// Detect the facts of the machine zprov runs on.
 pub fn detectSystem(arena: Allocator, io: Io, environ: *const std.process.Environ.Map) Allocator.Error!Facts {
     const os: platform.Os = switch (builtin.os.tag) {
@@ -421,6 +507,149 @@ test "detect Windows" {
     try testing.expectEqualStrings("winget", f.pkg.?);
     try testing.expectEqualStrings("C:\\Users\\me", f.home);
     try testing.expect(f.service == null);
+}
+
+fn sel(arena: Allocator, text: []const u8) !platform.Selector {
+    var message: []const u8 = "";
+    return platform.parse(arena, text, &message);
+}
+
+const ubuntu_wsl: Facts = .{
+    .os = .linux,
+    .wsl = true,
+    .distro = "ubuntu",
+    .distro_like = &.{"debian"},
+    .arch = "x86_64",
+    .pkg = "apt",
+    .pkg_managers = &.{"apt"},
+    .service = "systemd",
+};
+
+const mac: Facts = .{
+    .os = .macos,
+    .arch = "arm64",
+    .pkg = "brew",
+    .pkg_managers = &.{ "brew", "cask" },
+    .service = "launchd",
+};
+
+test "selector matching" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { []const u8, bool, bool }{
+        // selector, matches ubuntu_wsl, matches mac
+        .{ "default", true, true },
+        .{ "linux", true, false },
+        .{ "wsl", true, false },
+        .{ "macos", false, true },
+        .{ "linux.apt", true, false },
+        .{ "wsl.apt", true, false },
+        .{ "linux.dnf", false, false },
+        .{ "linux.systemd", true, false },
+        .{ "linux.ubuntu", true, false },
+        .{ "linux.debian", true, false },
+        .{ "linux.fedora", false, false },
+        .{ "macos.brew", false, true },
+        .{ "macos.cask", false, true },
+        .{ "macos.launchd", false, true },
+        .{ "windows", false, false },
+    };
+    for (cases) |c| {
+        const s = try sel(a, c[0]);
+        testing.expectEqual(c[1], matches(ubuntu_wsl, s)) catch |err| {
+            std.debug.print("selector {s} on ubuntu_wsl\n", .{c[0]});
+            return err;
+        };
+        testing.expectEqual(c[2], matches(mac, s)) catch |err| {
+            std.debug.print("selector {s} on mac\n", .{c[0]});
+            return err;
+        };
+    }
+    try testing.expect(matchesAny(mac, &.{}));
+    try testing.expect(matchesAny(mac, &.{ try sel(a, "linux"), try sel(a, "macos") }));
+    try testing.expect(!matchesAny(mac, &.{try sel(a, "linux")}));
+}
+
+test "choose the most specific override" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Choice = struct { selector: platform.Selector };
+    const choices = [_]Choice{
+        .{ .selector = try sel(a, "default") },
+        .{ .selector = try sel(a, "linux") },
+        .{ .selector = try sel(a, "linux.apt") },
+        .{ .selector = try sel(a, "linux.debian") },
+        .{ .selector = try sel(a, "linux.ubuntu") },
+        .{ .selector = try sel(a, "macos.brew") },
+        .{ .selector = try sel(a, "macos.cask") },
+    };
+    try testing.expectEqual(@as(?usize, 3), choose(&choices, ubuntu_wsl));
+    try testing.expectEqual(@as(?usize, 5), choose(&choices, mac));
+    try testing.expectEqual(@as(?usize, 2), choose(choices[0..3], ubuntu_wsl));
+    try testing.expectEqual(@as(?usize, 0), choose(choices[0..1], mac));
+    try testing.expectEqual(@as(?usize, null), choose(choices[1..5], mac));
+}
+
+test "simulate --platform" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base: Facts = .{ .os = .macos, .arch = "arm64", .pkg = "brew", .pkg_managers = &.{ "brew", "cask" }, .service = "launchd", .user = "me", .home = "/Users/me" };
+
+    const same = try simulate(a, base, try sel(a, "macos"));
+    try testing.expectEqualStrings("brew", same.pkg.?);
+
+    const apt = try simulate(a, base, try sel(a, "linux.apt"));
+    try testing.expectEqual(platform.Os.linux, apt.os);
+    try testing.expectEqualStrings("apt", apt.pkg.?);
+    try expectStrings(&.{"apt"}, apt.pkg_managers);
+    try testing.expectEqualStrings("systemd", apt.service.?);
+    try testing.expectEqualStrings("me", apt.user);
+
+    const ubuntu = try simulate(a, base, try sel(a, "wsl.ubuntu"));
+    try testing.expect(ubuntu.wsl);
+    try testing.expectEqualStrings("ubuntu", ubuntu.distro);
+    try testing.expectEqualStrings("apt", ubuntu.pkg.?);
+
+    const linux = try simulate(a, base, try sel(a, "linux"));
+    try testing.expect(linux.pkg == null);
+
+    const cask = try simulate(a, try simulate(a, base, try sel(a, "linux")), try sel(a, "macos.cask"));
+    try testing.expectEqualStrings("brew", cask.pkg.?);
+    try testing.expectEqualStrings("launchd", cask.service.?);
+}
+
+test "fuzz: choose picks a most specific match" {
+    try testing.fuzz({}, fuzzChoose, .{});
+}
+
+fn fuzzChoose(_: void, smith: *testing.Smith) anyerror!void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const texts = [_][]const u8{ "default", "linux", "wsl", "macos", "windows", "linux.apt", "linux.dnf", "linux.ubuntu", "linux.debian", "linux.systemd", "macos.brew", "macos.cask", "wsl.apt" };
+    const Choice = struct { selector: platform.Selector };
+    var choices: [8]Choice = undefined;
+    const n = smith.valueRangeAtMost(u8, 0, choices.len);
+    for (choices[0..n]) |*c| c.* = .{ .selector = try sel(a, texts[smith.index(texts.len)]) };
+
+    // Machine: a simulated platform from a random selector.
+    const base: Facts = .{ .os = .macos, .arch = "arm64" };
+    const f = try simulate(a, base, try sel(a, texts[smith.index(texts.len)]));
+
+    if (choose(choices[0..n], f)) |i| {
+        try testing.expect(matches(f, choices[i].selector));
+        for (choices[0..n], 0..) |c, k| {
+            if (!matches(f, c.selector)) continue;
+            const better = c.selector.specificity() > choices[i].selector.specificity();
+            const earlier_tie = k < i and c.selector.specificity() == choices[i].selector.specificity();
+            try testing.expect(!better and !earlier_tie);
+        }
+    } else {
+        for (choices[0..n]) |c| try testing.expect(!matches(f, c.selector));
+    }
 }
 
 test "fuzz: detection on random machines" {
