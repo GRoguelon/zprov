@@ -10,6 +10,7 @@ pub const suggest = @import("suggest.zig");
 pub const platform = @import("platform.zig");
 pub const config = @import("config.zig");
 pub const resolve = @import("resolve.zig");
+pub const app = @import("app.zig");
 
 test {
     std.testing.refAllDecls(@This());

@@ -32,6 +32,16 @@ pub fn main(init: std.process.Init) !u8 {
     switch (opts.command) {
         .help => try stdout.writeAll(cli.usage),
         .version => try stdout.print("zprov {s}\n", .{zprov.version}),
+        .validate, .list => {
+            const code = try zprov.app.run(.{
+                .arena = arena,
+                .io = init.io,
+                .environ = init.environ_map,
+                .stdout = stdout,
+                .stderr = stderr,
+            }, opts);
+            return @backingInt(code);
+        },
         else => {
             try stderr.print("zprov: '{t}' is not implemented yet\n", .{opts.command});
             return @backingInt(cli.ExitCode.failed);

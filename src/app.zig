@@ -1,0 +1,323 @@
+//! Glue between the command line and the core: locating and loading the
+//! configuration, rendering diagnostics, and the read-only commands.
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const cli = @import("cli.zig");
+const config = @import("config.zig");
+const resolve = @import("resolve.zig");
+const yaml = @import("yaml.zig");
+
+/// Configuration files larger than this are rejected.
+const max_config_size = 16 * 1024 * 1024;
+
+pub const Context = struct {
+    arena: Allocator,
+    io: Io,
+    environ: *const std.process.Environ.Map,
+    stdout: *Io.Writer,
+    stderr: *Io.Writer,
+};
+
+pub const Loaded = struct {
+    path: []const u8,
+    source: []const u8,
+    config: config.Config,
+    resolved: resolve.Resolved,
+};
+
+/// Exit codes come from the spec; any I/O failure while writing output is
+/// returned as an error instead.
+pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    return switch (opts.command) {
+        .validate => validate(ctx, opts),
+        .list => list(ctx, opts),
+        else => unreachable,
+    };
+}
+
+fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const loaded = (try load(ctx, opts)) orelse return .usage;
+    var actions: usize = 0;
+    for (loaded.config.profiles) |p| actions += p.actions.len;
+    try ctx.stdout.print("✓ {s}: {d} profile{s}, {d} action{s}\n", .{
+        loaded.path,
+        loaded.config.profiles.len,
+        plural(loaded.config.profiles.len),
+        actions,
+        plural(actions),
+    });
+    return .ok;
+}
+
+fn list(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const loaded = (try load(ctx, opts)) orelse return .usage;
+    const w = ctx.stdout;
+
+    try w.writeAll("Profiles:\n");
+    for (loaded.config.profiles) |p| {
+        try w.print("  {s}", .{p.name.value});
+        if (p.extends.len > 0) {
+            try w.writeAll(" (extends ");
+            for (p.extends, 0..) |ext, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", ext.value });
+            try w.writeByte(')');
+        }
+        if (p.description) |desc| try w.print(" — {s}", .{desc.value});
+        try w.writeByte('\n');
+    }
+
+    const r = loaded.resolved;
+    try w.writeAll("\nPlan for ");
+    for (r.profiles, 0..) |p, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", p.name.value });
+    try w.print(" ({d} step{s}):\n", .{ r.steps.len, plural(r.steps.len) });
+
+    var id_width: usize = 0;
+    for (r.steps) |s| id_width = @max(id_width, s.id.len);
+    for (r.steps, 1..) |s, n| {
+        try w.print("  {d:>3}  {s}", .{ n, s.id });
+        try w.splatByteAll(' ', id_width - s.id.len + 2);
+        try w.print("{s:<10}", .{@tagName(s.action.kind)});
+        try describe(w, s.action.*);
+        if (s.action.platforms.len > 0) {
+            try w.writeAll("  [");
+            for (s.action.platforms, 0..) |sel, k| try w.print("{s}{f}", .{ if (k > 0) ", " else "", sel });
+            try w.writeByte(']');
+        }
+        try w.writeByte('\n');
+    }
+    return .ok;
+}
+
+fn plural(n: usize) []const u8 {
+    return if (n == 1) "" else "s";
+}
+
+/// One-line summary of what an action manages.
+pub fn describe(w: *Io.Writer, a: config.Action) Io.Writer.Error!void {
+    switch (a.kind) {
+        .install, .uninstall => |pkgs| try describeChoices([]const config.Text, w, pkgs.choices, writeTexts),
+        .service => |svc| try describeChoices(config.Text, w, svc.name.choices, writeText),
+        .file => |f| try w.writeAll(f.path.value),
+        .edit => |e| try w.writeAll(e.path.value),
+        .delete => |d| try w.writeAll(d.path.value),
+        .run => |r| try writeCommand(w, r.command),
+    }
+}
+
+fn describeChoices(
+    comptime T: type,
+    w: *Io.Writer,
+    choices: []const config.ByPlatform(T).Choice,
+    comptime write: fn (*Io.Writer, T) Io.Writer.Error!void,
+) Io.Writer.Error!void {
+    if (choices.len == 1 and choices[0].selector.isDefault()) {
+        if (choices[0].value) |v| try write(w, v);
+        return;
+    }
+    for (choices, 0..) |c, k| {
+        try w.print("{s}{f}: ", .{ if (k > 0) "; " else "", c.selector });
+        if (c.value) |v| try write(w, v) else try w.writeAll("~");
+    }
+}
+
+fn writeText(w: *Io.Writer, t: config.Text) Io.Writer.Error!void {
+    try w.writeAll(t.value);
+}
+
+fn writeTexts(w: *Io.Writer, list_value: []const config.Text) Io.Writer.Error!void {
+    for (list_value, 0..) |t, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", t.value });
+}
+
+fn writeCommand(w: *Io.Writer, cmd: config.Command) Io.Writer.Error!void {
+    const max = 60;
+    switch (cmd) {
+        .shell => |t| {
+            const first_line = t.value[0 .. std.mem.findScalar(u8, t.value, '\n') orelse t.value.len];
+            if (first_line.len > max or first_line.len < t.value.len) {
+                try w.print("{s}…", .{first_line[0..@min(first_line.len, max)]});
+            } else try w.writeAll(first_line);
+        },
+        .argv => |argv| try writeTexts(w, argv),
+    }
+}
+
+/// Read, decode, check and resolve the configuration. Problems are reported
+/// on stderr and yield null.
+pub fn load(ctx: Context, opts: cli.Options) !?Loaded {
+    const found = (try readConfig(ctx, opts)) orelse return null;
+    var diag: yaml.Diagnostic = .{};
+    const cfg = config.parse(ctx.arena, found.source, &diag) catch |err| switch (err) {
+        error.Syntax, error.Invalid => {
+            try report(ctx.stderr, found.path, found.source, diag);
+            return null;
+        },
+        error.OutOfMemory => return err,
+    };
+    resolve.check(ctx.arena, cfg, &diag) catch |err| switch (err) {
+        error.Invalid, error.Syntax => {
+            try report(ctx.stderr, found.path, found.source, diag);
+            return null;
+        },
+        error.OutOfMemory => return err,
+    };
+    const selected = if (opts.profiles.len > 0) opts.profiles else try envProfiles(ctx);
+    const resolved = resolve.resolve(ctx.arena, cfg, selected, &diag) catch |err| switch (err) {
+        error.Invalid, error.Syntax => {
+            try report(ctx.stderr, found.path, found.source, diag);
+            return null;
+        },
+        error.OutOfMemory => return err,
+    };
+    return .{ .path = found.path, .source = found.source, .config = cfg, .resolved = resolved };
+}
+
+/// An environment variable; empty counts as unset (as XDG specifies).
+fn env(ctx: Context, name: []const u8) ?[]const u8 {
+    const value = ctx.environ.get(name) orelse return null;
+    return if (value.len == 0) null else value;
+}
+
+/// `$ZPROV_PROFILE`, comma-separated, empty entries ignored.
+fn envProfiles(ctx: Context) Allocator.Error![]const []const u8 {
+    const value = env(ctx, "ZPROV_PROFILE") orelse return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, value, ',');
+    while (it.next()) |raw| {
+        const name = std.mem.trim(u8, raw, " ");
+        if (name.len > 0) try out.append(ctx.arena, name);
+    }
+    return out.items;
+}
+
+const Source = struct {
+    path: []const u8,
+    source: []const u8,
+};
+
+/// `-f`, then `$ZPROV_FILE`, then `./zprov.yaml`, then
+/// `$XDG_CONFIG_HOME/zprov/zprov.yaml` (default `~/.config`).
+fn readConfig(ctx: Context, opts: cli.Options) !?Source {
+    const explicit = opts.file orelse env(ctx, "ZPROV_FILE");
+    if (explicit) |path| {
+        if (std.mem.eql(u8, path, "-")) {
+            var buf: [4096]u8 = undefined;
+            var reader = Io.File.stdin().reader(ctx.io, &buf);
+            const source = reader.interface.allocRemaining(ctx.arena, .limited(max_config_size)) catch |err| {
+                try ctx.stderr.print("zprov: cannot read the configuration from stdin: {t}\n", .{err});
+                return null;
+            };
+            return .{ .path = "<stdin>", .source = source };
+        }
+        return try readFile(ctx, path, true);
+    }
+
+    var candidates: [2]?[]const u8 = .{ "zprov.yaml", null };
+    if (env(ctx, "XDG_CONFIG_HOME")) |xdg| {
+        candidates[1] = try std.fs.path.join(ctx.arena, &.{ xdg, "zprov", "zprov.yaml" });
+    } else if (env(ctx, "HOME")) |home| {
+        candidates[1] = try std.fs.path.join(ctx.arena, &.{ home, ".config", "zprov", "zprov.yaml" });
+    }
+    for (candidates) |candidate| {
+        const path = candidate orelse continue;
+        if (try readFile(ctx, path, false)) |found| return found;
+    }
+    try ctx.stderr.writeAll("zprov: no configuration found (tried ./zprov.yaml");
+    if (candidates[1]) |p| try ctx.stderr.print(" and {s}", .{p});
+    try ctx.stderr.writeAll("); use -f <path>\n");
+    return null;
+}
+
+/// Read `path`. A missing file yields null, reported only when `required`.
+fn readFile(ctx: Context, path: []const u8, required: bool) !?Source {
+    const source = Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(max_config_size)) catch |err| {
+        if (err == error.FileNotFound and !required) return null;
+        try ctx.stderr.print("zprov: cannot read '{s}': {t}\n", .{ path, err });
+        return null;
+    };
+    return .{ .path = path, .source = source };
+}
+
+/// Print `path:line:col: message` followed by the source line and a caret.
+/// Diagnostics without a position (from the command line) print as
+/// `zprov: message`.
+pub fn report(w: *Io.Writer, path: []const u8, source: []const u8, diag: yaml.Diagnostic) Io.Writer.Error!void {
+    if (diag.pos.line == 0) return w.print("zprov: {s}\n", .{diag.message});
+    try w.print("{s}:{d}:{d}: {s}\n", .{ path, diag.pos.line, diag.pos.col, diag.message });
+    const text = sourceLine(source, diag.pos.line) orelse return;
+    try w.print("{d:>5} | {s}\n      | ", .{ diag.pos.line, text });
+    // Reproduce tabs so the caret lines up whatever the tab width.
+    for (text[0..@min(diag.pos.col - 1, text.len)]) |c| try w.writeByte(if (c == '\t') '\t' else ' ');
+    try w.writeAll("^\n");
+}
+
+/// Line `n` (1-based) without its line ending or a leading BOM.
+fn sourceLine(source: []const u8, n: usize) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, source, '\n');
+    var k: usize = 1;
+    while (it.next()) |line| : (k += 1) {
+        if (k != n) continue;
+        var text = std.mem.trimEnd(u8, line, "\r");
+        if (n == 1 and std.mem.startsWith(u8, text, "\xEF\xBB\xBF")) text = text[3..];
+        return text;
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+
+const testing = std.testing;
+
+fn expectReport(source: []const u8, diag: yaml.Diagnostic, expected: []const u8) !void {
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try report(&out.writer, "zprov.yaml", source, diag);
+    try testing.expectEqualStrings(expected, out.written());
+}
+
+test "report with source excerpt" {
+    try expectReport("actions:\n  - instal: git\n", .{ .pos = .{ .line = 2, .col = 5 }, .message = "unknown key" },
+        \\zprov.yaml:2:5: unknown key
+        \\    2 |   - instal: git
+        \\      |     ^
+        \\
+    );
+    try expectReport("a:\r\n\tb\r\n", .{ .pos = .{ .line = 2, .col = 2 }, .message = "tab" }, "zprov.yaml:2:2: tab\n    2 | \tb\n      | \t^\n");
+    try expectReport("x", .{ .pos = .{ .line = 0, .col = 0 }, .message = "unknown profile 'p'" }, "zprov: unknown profile 'p'\n");
+    try expectReport("x", .{ .pos = .{ .line = 9, .col = 1 }, .message = "past end" }, "zprov.yaml:9:1: past end\n");
+}
+
+fn expectDescribe(src: []const u8, expected: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var diag: yaml.Diagnostic = .{};
+    const cfg = try config.parse(arena.allocator(), src, &diag);
+    var out: Io.Writer.Allocating = .init(arena.allocator());
+    try describe(&out.writer, cfg.profiles[0].actions[0]);
+    try testing.expectEqualStrings(expected, out.written());
+}
+
+test "describe actions" {
+    try expectDescribe("actions:\n  - install: [git, curl]\n", "git, curl");
+    try expectDescribe("actions:\n  - install: {linux.apt: docker.io, macos.brew: podman, default: ~}\n", "linux.apt: docker.io; macos.brew: podman; default: ~");
+    try expectDescribe("actions:\n  - file: ~/.gitconfig\n", "~/.gitconfig");
+    try expectDescribe("actions:\n  - run: |\n      echo a\n      echo b\n", "echo a…");
+    try expectDescribe("actions:\n  - run: [ls, -l]\n", "ls, -l");
+    try expectDescribe("actions:\n  - service: {linux.systemd: docker}\n", "linux.systemd: docker");
+}
+
+test "fuzz: report never crashes" {
+    try testing.fuzz({}, fuzzReport, .{});
+}
+
+fn fuzzReport(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [128]u8 = undefined;
+    const source = buf[0..smith.slice(&buf)];
+    const diag: yaml.Diagnostic = .{
+        .pos = .{ .line = smith.valueRangeAtMost(u8, 0, 8), .col = smith.valueRangeAtMost(u8, 1, 200) },
+        .message = "m",
+    };
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try report(&out.writer, "f", source, diag);
+}
