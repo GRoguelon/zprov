@@ -40,6 +40,48 @@ pub const Packages = ByPlatform([]const Text);
 /// `sudo:` in YAML is `auto`, `true` or `false`.
 pub const Sudo = enum { auto, always, never };
 
+pub const File = struct {
+    path: Text,
+    type: Type = .file,
+    /// Inline content (`content:`) or a path relative to the config file
+    /// (`source:`); at most one is set.
+    content: ?Text = null,
+    source: ?Text = null,
+    /// Link target, for `type: link`.
+    target: ?Text = null,
+    /// Render content/source as a template (default false).
+    template: bool = false,
+    mode: ?u12 = null,
+    owner: ?Text = null,
+    group: ?Text = null,
+
+    pub const Type = enum { file, directory, link };
+};
+
+pub const Edit = struct {
+    path: Text,
+    /// Exact lines that must be present.
+    lines: []const Text = &.{},
+    replace: []const Replace = &.{},
+    block: ?Block = null,
+    /// Exact lines that must be absent.
+    absent: []const Text = &.{},
+
+    pub const Replace = struct {
+        /// Glob (`*`, `?`) matched against whole lines.
+        match: Text,
+        with: Text,
+    };
+
+    /// Content kept between `<comment> BEGIN <marker>` / `<comment> END <marker>`.
+    pub const Block = struct {
+        marker: Text,
+        comment: []const u8 = "#",
+        content: Text,
+        template: bool = false,
+    };
+};
+
 pub const Delete = struct {
     path: Text,
     recursive: bool = false,
@@ -54,11 +96,13 @@ pub const Action = struct {
     sudo: Sudo = .auto,
     kind: Kind,
 
-    pub const Type = enum { install, uninstall, delete };
+    pub const Type = enum { install, uninstall, file, edit, delete };
 
     pub const Kind = union(Type) {
         install: Packages,
         uninstall: Packages,
+        file: File,
+        edit: Edit,
         delete: Delete,
     };
 };
@@ -359,6 +403,8 @@ const Decoder = struct {
         a.kind = switch (type_tag) {
             .install => .{ .install = try d.packages(te, rest.items) },
             .uninstall => .{ .uninstall = try d.packages(te, rest.items) },
+            .file => .{ .file = try d.file(te, rest.items) },
+            .edit => .{ .edit = try d.edit(te, rest.items) },
             .delete => .{ .delete = try d.delete(te, rest.items) },
         };
         return a;
@@ -401,6 +447,126 @@ const Decoder = struct {
         for (rest) |e| switch (try d.fieldKey(K, e, .delete)) {
             .recursive => out.recursive = try d.boolean(e.value, "'recursive'"),
         };
+        return out;
+    }
+
+    /// File mode as an octal string: "644", "0644" or "1777".
+    fn mode(d: *Decoder, node: yaml.Node) Error!u12 {
+        const t = try d.text(node, "'mode'");
+        const valid = t.value.len >= 3 and t.value.len <= 4 and for (t.value) |c| {
+            if (c < '0' or c > '7') break false;
+        } else true;
+        if (!valid) return d.fail(node.pos, "'mode' must be an octal string such as \"0644\"", .{});
+        return std.fmt.parseInt(u12, t.value, 8) catch unreachable;
+    }
+
+    fn file(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!File {
+        var out: File = .{ .path = try d.nonEmptyText(te.value, "'file' path") };
+        var template_pos: ?Pos = null;
+        var mode_pos: ?Pos = null;
+        const K = enum { type, content, source, target, template, mode, owner, group };
+        for (rest) |e| switch (try d.fieldKey(K, e, .file)) {
+            .type => {
+                const t = try d.text(e.value, "'type'");
+                out.type = std.meta.stringToEnum(File.Type, t.value) orelse
+                    return d.fail(e.value.pos, "'type' must be file, directory or link", .{});
+            },
+            .content => out.content = try d.text(e.value, "'content'"),
+            .source => out.source = try d.nonEmptyText(e.value, "'source'"),
+            .target => out.target = try d.nonEmptyText(e.value, "'target'"),
+            .template => {
+                out.template = try d.boolean(e.value, "'template'");
+                template_pos = e.key_pos;
+            },
+            .mode => {
+                out.mode = try d.mode(e.value);
+                mode_pos = e.key_pos;
+            },
+            .owner => out.owner = try d.nonEmptyText(e.value, "'owner'"),
+            .group => out.group = try d.nonEmptyText(e.value, "'group'"),
+        };
+
+        if (out.content != null and out.source != null)
+            return d.fail(out.source.?.pos, "'content' and 'source' cannot be used together", .{});
+        const has_body = out.content != null or out.source != null;
+        switch (out.type) {
+            .file => if (out.target) |t| return d.fail(t.pos, "'target' is only allowed with 'type: link'", .{}),
+            .directory => {
+                if (out.content orelse out.source orelse out.target) |t|
+                    return d.fail(t.pos, "a directory takes no 'content', 'source' or 'target'", .{});
+            },
+            .link => {
+                if (out.target == null) return d.fail(te.key_pos, "'type: link' requires 'target'", .{});
+                if (out.content orelse out.source) |t| return d.fail(t.pos, "a link takes no 'content' or 'source'", .{});
+                if (mode_pos) |p| return d.fail(p, "a link takes no 'mode'", .{});
+            },
+        }
+        if (template_pos) |p| if (!has_body) return d.fail(p, "'template' requires 'content' or 'source'", .{});
+        return out;
+    }
+
+    /// A string that must fit on one line.
+    fn singleLine(d: *Decoder, t: Text, what: []const u8) Error!Text {
+        if (std.mem.findScalar(u8, t.value, '\n') != null)
+            return d.fail(t.pos, "{s} must be a single line", .{what});
+        return t;
+    }
+
+    fn lineList(d: *Decoder, node: yaml.Node, what: []const u8) Error![]const Text {
+        const list = try d.textList(node, what);
+        for (list) |t| _ = try d.singleLine(t, what);
+        return list;
+    }
+
+    fn edit(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!Edit {
+        var out: Edit = .{ .path = try d.nonEmptyText(te.value, "'edit' path") };
+        const K = enum { lines, replace, block, absent };
+        for (rest) |e| switch (try d.fieldKey(K, e, .edit)) {
+            .lines => out.lines = try d.lineList(e.value, "'lines'"),
+            .absent => out.absent = try d.lineList(e.value, "'absent'"),
+            .replace => out.replace = try d.replaceList(e.value),
+            .block => out.block = try d.block(e.value),
+        };
+        if (out.lines.len == 0 and out.replace.len == 0 and out.block == null and out.absent.len == 0)
+            return d.fail(te.key_pos, "'edit' needs at least one of lines, replace, block or absent", .{});
+        return out;
+    }
+
+    fn replaceList(d: *Decoder, node: yaml.Node) Error![]const Edit.Replace {
+        const items = switch (node.value) {
+            .seq => |items| items,
+            else => return d.fail(node.pos, "'replace' must be a list, found {s}", .{kindName(node)}),
+        };
+        const out = try d.arena.alloc(Edit.Replace, items.len);
+        for (items, out) |item, *r| {
+            var match: ?Text = null;
+            var with: ?Text = null;
+            const K = enum { match, with };
+            for (try d.map(item, "a 'replace' entry")) |e| switch (try d.key(K, e, "'replace' entry")) {
+                .match => match = try d.singleLine(try d.nonEmptyText(e.value, "'match'"), "'match'"),
+                .with => with = try d.singleLine(try d.text(e.value, "'with'"), "'with'"),
+            };
+            r.* = .{
+                .match = match orelse return d.fail(item.pos, "'replace' entry requires 'match'", .{}),
+                .with = with orelse return d.fail(item.pos, "'replace' entry requires 'with'", .{}),
+            };
+        }
+        return out;
+    }
+
+    fn block(d: *Decoder, node: yaml.Node) Error!Edit.Block {
+        var marker: ?Text = null;
+        var content: ?Text = null;
+        var out: Edit.Block = .{ .marker = undefined, .content = undefined };
+        const K = enum { marker, comment, content, template };
+        for (try d.map(node, "'block'")) |e| switch (try d.key(K, e, "'block'")) {
+            .marker => marker = try d.singleLine(try d.nonEmptyText(e.value, "'marker'"), "'marker'"),
+            .comment => out.comment = (try d.singleLine(try d.nonEmptyText(e.value, "'comment'"), "'comment'")).value,
+            .content => content = try d.text(e.value, "'content'"),
+            .template => out.template = try d.boolean(e.value, "'template'"),
+        };
+        out.marker = marker orelse return d.fail(node.pos, "'block' requires 'marker'", .{});
+        out.content = content orelse return d.fail(node.pos, "'block' requires 'content'", .{});
         return out;
     }
 };
@@ -523,6 +689,110 @@ test "install and uninstall actions" {
     try testing.expectEqual(@as(usize, 2), actions[3].kind.uninstall.choices[0].value.?.len);
 }
 
+test "file actions" {
+    var t = try expectConfig(
+        \\actions:
+        \\  - file: ~/.gitconfig
+        \\    template: true
+        \\    content: |
+        \\      [user]
+        \\        email = {{ vars.email }}
+        \\    mode: "0644"
+        \\    owner: "{{ facts.user }}"
+        \\    group: staff
+        \\  - file: ~/.config/starship.toml
+        \\    source: files/starship.toml
+        \\    mode: 600
+        \\  - file: ~/.local/share/scripts
+        \\    type: directory
+        \\    mode: "1777"
+        \\  - file: ~/.zshrc
+        \\    type: link
+        \\    target: ~/dotfiles/zshrc
+        \\  - file: ~/.hushlogin
+    );
+    defer t.deinit();
+    const actions = t.config.profiles[0].actions;
+    const gitconfig = actions[0].kind.file;
+    try testing.expect(gitconfig.template);
+    try testing.expectEqualStrings("[user]\n  email = {{ vars.email }}\n", gitconfig.content.?.value);
+    try testing.expectEqual(@as(?u12, 0o644), gitconfig.mode);
+    try testing.expectEqualStrings("{{ facts.user }}", gitconfig.owner.?.value);
+    try testing.expectEqualStrings("staff", gitconfig.group.?.value);
+
+    try testing.expectEqualStrings("files/starship.toml", actions[1].kind.file.source.?.value);
+    try testing.expect(!actions[1].kind.file.template);
+    try testing.expectEqual(@as(?u12, 0o600), actions[1].kind.file.mode);
+    try testing.expectEqual(File.Type.directory, actions[2].kind.file.type);
+    try testing.expectEqual(@as(?u12, 0o1777), actions[2].kind.file.mode);
+    try testing.expectEqual(File.Type.link, actions[3].kind.file.type);
+    try testing.expectEqualStrings("~/dotfiles/zshrc", actions[3].kind.file.target.?.value);
+    try testing.expect(actions[4].kind.file.content == null);
+}
+
+test "file errors" {
+    const p = "actions:\n  - file: x\n";
+    try expectInvalid(p ++ "    content: a\n    source: b\n", 4, 13, "'content' and 'source' cannot be used together");
+    try expectInvalid(p ++ "    mode: 644x\n", 3, 11, "'mode' must be an octal string such as \"0644\"");
+    try expectInvalid(p ++ "    mode: \"0844\"\n", 3, 11, "'mode' must be an octal string such as \"0644\"");
+    try expectInvalid(p ++ "    mode: \"12\"\n", 3, 11, "'mode' must be an octal string such as \"0644\"");
+    try expectInvalid(p ++ "    type: socket\n", 3, 11, "'type' must be file, directory or link");
+    try expectInvalid(p ++ "    target: y\n", 3, 13, "'target' is only allowed with 'type: link'");
+    try expectInvalid(p ++ "    type: directory\n    content: y\n", 4, 14, "a directory takes no 'content', 'source' or 'target'");
+    try expectInvalid(p ++ "    type: link\n", 2, 5, "'type: link' requires 'target'");
+    try expectInvalid(p ++ "    type: link\n    target: y\n    mode: \"0644\"\n", 5, 5, "a link takes no 'mode'");
+    try expectInvalid(p ++ "    template: true\n", 3, 5, "'template' requires 'content' or 'source'");
+    try expectInvalid(p ++ "    contents: y\n", 3, 5, "unknown key 'contents' in 'file' action (did you mean 'content'?)");
+}
+
+test "edit actions" {
+    var t = try expectConfig(
+        \\actions:
+        \\  - edit: /etc/ssh/sshd_config
+        \\    lines:
+        \\      - "PasswordAuthentication no"
+        \\    replace:
+        \\      - match: "#?PermitRootLogin *"
+        \\        with: "PermitRootLogin no"
+        \\    block:
+        \\      marker: "zprov:ssh-hardening"
+        \\      content: |
+        \\        ClientAliveInterval 300
+        \\    absent: ["UseDNS yes"]
+        \\  - edit: ~/.bashrc
+        \\    block:
+        \\      marker: path
+        \\      comment: "//"
+        \\      template: true
+        \\      content: export PATH={{ env.HOME }}/bin:$PATH
+    );
+    defer t.deinit();
+    const sshd = t.config.profiles[0].actions[0].kind.edit;
+    try testing.expectEqualStrings("PasswordAuthentication no", sshd.lines[0].value);
+    try testing.expectEqualStrings("#?PermitRootLogin *", sshd.replace[0].match.value);
+    try testing.expectEqualStrings("PermitRootLogin no", sshd.replace[0].with.value);
+    try testing.expectEqualStrings("zprov:ssh-hardening", sshd.block.?.marker.value);
+    try testing.expectEqualStrings("#", sshd.block.?.comment);
+    try testing.expectEqualStrings("ClientAliveInterval 300\n", sshd.block.?.content.value);
+    try testing.expectEqualStrings("UseDNS yes", sshd.absent[0].value);
+    const bashrc = t.config.profiles[0].actions[1].kind.edit;
+    try testing.expectEqualStrings("//", bashrc.block.?.comment);
+    try testing.expect(bashrc.block.?.template);
+}
+
+test "edit errors" {
+    const p = "actions:\n  - edit: x\n";
+    try expectInvalid(p, 2, 5, "'edit' needs at least one of lines, replace, block or absent");
+    try expectInvalid(p ++ "    lines: [\"a\\nb\"]\n", 3, 13, "'lines' must be a single line");
+    try expectInvalid(p ++ "    replace: {match: a, with: b}\n", 3, 14, "'replace' must be a list, found a mapping");
+    try expectInvalid(p ++ "    replace:\n      - match: a\n", 4, 9, "'replace' entry requires 'with'");
+    try expectInvalid(p ++ "    replace:\n      - with: a\n", 4, 9, "'replace' entry requires 'match'");
+    try expectInvalid(p ++ "    replace:\n      - match: a\n        width: b\n", 5, 9, "unknown key 'width' in 'replace' entry (did you mean 'with'?)");
+    try expectInvalid(p ++ "    block:\n      content: a\n", 4, 7, "'block' requires 'marker'");
+    try expectInvalid(p ++ "    block:\n      marker: m\n", 4, 7, "'block' requires 'content'");
+    try expectInvalid(p ++ "    block: text\n", 3, 12, "'block' must be a mapping, found a string");
+}
+
 test "delete action" {
     var t = try expectConfig(
         \\actions:
@@ -556,7 +826,7 @@ test "profile errors" {
 test "action errors" {
     try expectInvalid("actions:\n  - git\n", 2, 5, "an action must be a mapping, found a string");
     try expectInvalid("actions:\n  - instal: git\n", 2, 5, "unknown key 'instal' in action (did you mean 'install'?)");
-    try expectInvalid("actions:\n  - id: x\n", 2, 5, "action has no type (expected one of install, uninstall or delete)");
+    try expectInvalid("actions:\n  - id: x\n", 2, 5, "action has no type (expected one of install, uninstall, file, edit or delete)");
     try expectInvalid("actions:\n  - install: git\n    delete: x\n", 3, 5, "action has two types, 'install' and 'delete'");
     try expectInvalid("actions:\n  - install: git\n    recursive: true\n", 3, 5, "unknown key 'recursive' in 'install' action");
     try expectInvalid("actions:\n  - delete: x\n    recursiv: true\n", 3, 5, "unknown key 'recursiv' in 'delete' action (did you mean 'recursive'?)");
@@ -589,7 +859,10 @@ fn fuzzConfig(_: void, smith: *testing.Smith) anyerror!void {
         "name: ",    "platforms: ",                "when: ",    "sudo: ",      "recursive: ",  "git",
         "[a, b]",    "{linux.apt: x, default: ~}", "macos",     "linux.atp",   "true",         "auto",
         "~",         "\n",                         "x: y\n",    "pro",         "a b",          "\"\"",
-        "[]",        "{}",                         "default",   ": ",          "  email: e\n",
+        "[]",        "{}",                         "default",   ": ",          "  email: e\n", "file: ",
+        "edit: ",    "content: |\n      x\n",      "mode: ",    "\"0644\"",    "type: ",       "link",
+        "directory", "target: ",                   "source: ",  "template: ",  "lines: ",      "replace:\n",
+        "- match: ", "with: ",                     "block:\n",  "marker: ",    "absent: ",     "comment: ",
     };
     var buf: [512]u8 = undefined;
     var len: usize = 0;
