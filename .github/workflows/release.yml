@@ -14,7 +14,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Check the tag matches build.zig.zon
         id: version
         run: |
@@ -27,7 +27,7 @@ jobs:
           echo "version=$tag" >> "$GITHUB_OUTPUT"
       - name: Extract release notes from CHANGELOG.md
         run: .github/scripts/changelog-section.sh "${{ steps.version.outputs.version }}" > notes.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: notes
           path: notes.md
@@ -45,7 +45,7 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
@@ -64,7 +64,7 @@ jobs:
           mkdir "$dir"
           cp out/bin/zprov README.md LICENSE CHANGELOG.md llms.txt "$dir"/
           tar -czf "$dir.tar.gz" "$dir"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: zprov-${{ matrix.name }}
           path: zprov-*.tar.gz
@@ -78,7 +78,7 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
