@@ -1,0 +1,5 @@
+# Copied verbatim to ~/.config/starship.toml by the example config.
+add_newline = false
+
+[character]
+success_symbol = "[➜](bold green)"

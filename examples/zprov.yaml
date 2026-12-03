@@ -1,0 +1,109 @@
+# An example zprov configuration: a base profile for every machine and a
+# `work` profile on top. Try it without changing anything:
+#
+#   zprov -f examples/zprov.yaml validate
+#   zprov -f examples/zprov.yaml list
+#   zprov -f examples/zprov.yaml plan --secrets skip
+#   zprov -f examples/zprov.yaml plan --platform linux.apt --secrets skip
+profile: default
+description: Tools and dotfiles for every machine
+vars:
+  name: Ada Lovelace
+  email: ada@example.com
+  editor: nvim
+  plugins: [git, fzf, zoxide]
+secrets:
+  github_token:
+    1password: op://Personal/GitHub/token
+actions:
+  - id: cli-tools
+    install: [git, curl, jq, ripgrep]
+
+  - name: Container runtime
+    install:
+      macos.brew: podman
+      linux.apt: podman
+      linux.dnf: podman
+      default: ~
+
+  - install:
+      macos.cask: ghostty
+    platforms: [macos]
+
+  - id: gitconfig
+    file: ~/.gitconfig
+    template: true
+    mode: "0644"
+    content: |
+      [user]
+        name = {{ vars.name }}
+        email = {{ vars.email }}
+      [core]
+        editor = {{ vars.editor }}
+      {% if facts.os == "macos" %}
+      [credential]
+        helper = osxkeychain
+      {% endif %}
+
+  - file: ~/.config/zprov-example/plugins.zsh
+    template: true
+    content: |
+      {% for p in vars.plugins %}
+      # {{ loop.index }}. {{ p }}
+      {% endfor %}
+
+  - file: ~/.config/starship.toml
+    source: files/starship.toml
+
+  - file: ~/.zprofile
+    type: link
+    target: ~/dotfiles/zprofile
+
+  # Creates ~/.zshrc empty if missing, so the edit below always has a file.
+  - file: ~/.zshrc
+  - edit: ~/.zshrc
+    lines:
+      - 'export EDITOR="{{ vars.editor }}"'
+    block:
+      marker: "zprov:path"
+      content: |
+        export PATH="$HOME/.local/bin:$PATH"
+
+  - run: curl -fsSL https://mise.run | sh
+    creates: ~/.local/bin/mise
+
+  - id: gh-login
+    run: gh auth login --with-token
+    stdin: "{{ secrets.github_token }}"
+    skip_if: gh auth status
+
+  - run: [defaults, write, com.apple.dock, autohide, -bool, "true"]
+    platforms: [macos]
+    run_if: test "$(defaults read com.apple.dock autohide)" != 1
+
+  - service:
+      linux.systemd: podman.socket
+    platforms: [linux]
+    state: running
+    enabled: true
+    scope: user
+
+  - delete: ~/.old_vimrc
+  - uninstall: [nano]
+    platforms: [linux]
+---
+profile: work
+extends: [default]
+vars:
+  email: ada@work.example
+secrets:
+  npm_token:
+    keychain: { service: npm, account: work }
+actions:
+  - install: [awscli, terraform]
+    when: facts.arch == "arm64" or facts.os == "linux"
+  - file: ~/.npmrc
+    template: true
+    mode: "0600"
+    content: |
+      //registry.npmjs.org/:_authToken={{ secrets.npm_token }}
