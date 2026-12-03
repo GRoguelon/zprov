@@ -11,6 +11,12 @@
 //! the cursor), so a prompt another program writes to the terminal, such as
 //! sudo's `Password:` from within `brew install`, stays visible. The whole
 //! line is redrawn only when the command prints something new.
+//!
+//! When the terminal is resized (SIGWINCH), the next tick reads the new
+//! width and redraws the line. If the terminal narrowed, the old line has
+//! reflowed over several rows; those are cleared first. This assumes the
+//! terminal reflows long lines, as most do (iTerm2, Ghostty, Terminal.app,
+//! tmux).
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -26,6 +32,8 @@ pub const Progress = struct {
     st: Style = .plain,
     /// Terminal columns; the line is cut to fit so it never wraps.
     width: usize = 80,
+    /// The terminal, to read its new width after a resize.
+    tty: ?Io.File = null,
     masker: ?*const secrets.Resolver = null,
 
     active: bool = false,
@@ -40,10 +48,12 @@ pub const Progress = struct {
     tail_len: usize = 0,
     /// How much of each stream was already seen.
     seen: [2]usize = .{ 0, 0 },
+    /// Columns of the line on screen.
+    drawn: usize = 0,
 
     /// Show step `n` as running.
     pub fn begin(p: *Progress, n: usize, id: []const u8, summary: []const u8) void {
-        p.* = .{ .w = p.w, .st = p.st, .width = p.width, .masker = p.masker, .active = true, .n = n, .id = id, .summary = summary };
+        p.* = .{ .w = p.w, .st = p.st, .width = p.width, .tty = p.tty, .masker = p.masker, .active = true, .n = n, .id = id, .summary = summary };
         p.draw();
     }
 
@@ -82,6 +92,10 @@ pub const Progress = struct {
     pub fn tick(p: *Progress) void {
         if (!p.active) return;
         p.frame +%= 1;
+        if (resized.swap(false, .acq_rel)) {
+            const width = if (p.tty) |t| terminalWidth(t) orelse p.width else p.width;
+            return p.resize(width);
+        }
         // Save the cursor, go to the spinner, write it, restore the cursor.
         p.w.print("\x1b7\r\x1b[{d}C{f}\x1b8", .{ p.spinner_col, p.st.paint(.unknown, frames[p.frame % frames.len]) }) catch {};
         p.w.flush() catch {};
@@ -106,7 +120,19 @@ pub const Progress = struct {
         p.draw();
     }
 
+    /// Redraw the line for a terminal now `width` columns wide.
+    pub fn resize(p: *Progress, width: usize) void {
+        const old = p.drawn;
+        p.width = width;
+        if (!p.active) return;
+        // The old line now takes this many rows; the cursor is on the last.
+        const rows = if (width == 0) 1 else @max(1, (old + width - 1) / width);
+        if (rows > 1) p.w.print("\r\x1b[{d}A\x1b[J", .{rows - 1}) catch {};
+        p.draw();
+    }
+
     fn clear(p: *Progress) void {
+        p.drawn = 0;
         p.w.writeAll("\r\x1b[2K") catch {};
         p.w.flush() catch {};
     }
@@ -135,8 +161,9 @@ pub const Progress = struct {
         }
         if (p.tail_len > 0) {
             room -= try p.part(w, null, "  ", room);
-            _ = try p.part(w, .dim, mask(p.masker, p.tail_buf[0..p.tail_len], &masked), room);
+            room -= try p.part(w, .dim, mask(p.masker, p.tail_buf[0..p.tail_len], &masked), room);
         }
+        p.drawn = (p.width -| 1) - room;
     }
 
     /// Write as much of `text` as fits in `room` columns; returns the
@@ -150,6 +177,31 @@ pub const Progress = struct {
         return columns(fit);
     }
 };
+
+/// Set by SIGWINCH; the next tick redraws the line.
+var resized: std.atomic.Value(bool) = .init(false);
+var watching_resize: bool = false;
+
+/// Redraw the status line when the terminal is resized. The handler stays
+/// installed: SIGWINCH is ignored by default, so nothing else changes.
+pub fn watchResize() void {
+    switch (builtin.os.tag) {
+        .linux, .macos, .freebsd, .netbsd, .openbsd, .dragonfly => {},
+        else => return,
+    }
+    if (watching_resize) return;
+    const act: std.posix.Sigaction = .{
+        .handler = .{ .handler = onResize },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESTART,
+    };
+    std.posix.sigaction(.WINCH, &act, null);
+    watching_resize = true;
+}
+
+fn onResize(_: std.posix.SIG) callconv(.c) void {
+    resized.store(true, .release);
+}
 
 /// `text` with secret values masked, in `buf` (cut if it does not fit).
 fn mask(masker: ?*const secrets.Resolver, text: []const u8, buf: []u8) []const u8 {
@@ -497,6 +549,53 @@ test "pause hides the line, resume shows it again" {
     p.pause();
     p.@"resume"();
     try testing.expectEqualStrings("\r\x1b[2K\r\x1b[2K    1 ⠋ x  install git", out.written());
+}
+
+test "resizing redraws the line, clearing rows it reflowed onto" {
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var p: Progress = .{ .w = &out.writer, .width = 60 };
+    p.begin(3, "apps", "install slack (cask)");
+    try testing.expectEqual(@as(usize, 34), p.drawn);
+    out.clearRetainingCapacity();
+
+    // Wider: the line still takes one row.
+    p.resize(100);
+    try testing.expectEqualStrings("\r\x1b[2K    3 ⠋ apps  install slack (cask)", out.written());
+    out.clearRetainingCapacity();
+
+    // 34 columns in a 12-column terminal take 3 rows: go up 2, clear.
+    p.resize(12);
+    try testing.expectEqualStrings("\r\x1b[2A\x1b[J\r\x1b[2K    3 ⠋ app", out.written());
+    try testing.expectEqual(@as(usize, 11), p.drawn);
+    out.clearRetainingCapacity();
+
+    // After the step, only the width is kept.
+    p.end();
+    out.clearRetainingCapacity();
+    p.resize(80);
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqual(@as(usize, 80), p.width);
+}
+
+test "SIGWINCH makes the next tick redraw" {
+    switch (builtin.os.tag) {
+        .linux, .macos => {},
+        else => return error.SkipZigTest,
+    }
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    var p: Progress = .{ .w = &out.writer, .width = 40 };
+    p.begin(1, "x", "");
+    out.clearRetainingCapacity();
+    watchResize();
+    try std.posix.raise(.WINCH);
+    // No terminal here: the width stays, but the line is drawn again.
+    p.tick();
+    try testing.expectEqualStrings("\r\x1b[2K    1 ⠙ x", out.written());
+    out.clearRetainingCapacity();
+    p.tick();
+    try testing.expectEqualStrings("\x1b7\r\x1b[6C⠹\x1b8", out.written());
 }
 
 test "fuzz: lastLine never crashes and returns clean text" {

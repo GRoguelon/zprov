@@ -378,10 +378,12 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .w = ctx.stdout,
         .st = ctx.out,
         .width = progress_mod.terminalWidth(Io.File.stdout()) orelse 80,
+        .tty = Io.File.stdout(),
         .masker = p.resolver,
     };
     if (ctx.live) {
         executor.progress = &progress;
+        progress_mod.watchResize();
         interrupt.clear_line_on_abort = true;
     }
     var buf: [256]u8 = undefined;
