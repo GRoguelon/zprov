@@ -19,6 +19,7 @@ const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
 const platform = @import("platform.zig");
 const style = @import("style.zig");
+const progress_mod = @import("progress.zig");
 const Style = style.Style;
 
 /// Configuration files larger than this are rejected.
@@ -34,6 +35,9 @@ pub const Context = struct {
     /// terminal and the other a file).
     out: Style = .plain,
     err: Style = .plain,
+    /// stdout is a terminal that understands cursor movement: `apply` can
+    /// show a live status line.
+    live: bool = false,
 };
 
 pub const Loaded = struct {
@@ -369,6 +373,13 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
         },
         .tmp_dir = env(ctx, "TMPDIR") orelse "/tmp",
     };
+    var progress: progress_mod.Progress = .{
+        .w = ctx.stdout,
+        .st = ctx.out,
+        .width = progress_mod.terminalWidth(Io.File.stdout()) orelse 80,
+        .masker = p.resolver,
+    };
+    if (ctx.live) executor.progress = &progress;
     var buf: [256]u8 = undefined;
     var stdin_reader = Io.File.stdin().reader(ctx.io, &buf);
     const sum = try apply_mod.run(
@@ -385,6 +396,7 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
             .config_path = p.loaded.path,
             .masker = p.resolver,
             .style = ctx.out,
+            .progress = if (ctx.live) &progress else null,
         },
     );
     return switch (sum.result) {

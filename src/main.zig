@@ -43,6 +43,8 @@ pub fn main(init: std.process.Init) !u8 {
                 .stderr = stderr,
                 .out = .{ .color = zprov.style.enabled(opts.color, Io.File.stdout().isTty(init.io) catch false, no_color, term) },
                 .err = .{ .color = zprov.style.enabled(opts.color, Io.File.stderr().isTty(init.io) catch false, no_color, term) },
+                .live = (Io.File.stdout().isTty(init.io) catch false) and
+                    !(term != null and std.mem.eql(u8, term.?, "dumb")),
             }, opts);
             return @backingInt(code);
         },

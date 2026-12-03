@@ -7,6 +7,7 @@ const config = @import("config.zig");
 const facts_mod = @import("facts.zig");
 const system = @import("system.zig");
 const checks = @import("checks.zig");
+const Progress = @import("progress.zig").Progress;
 const edit = @import("edit.zig");
 
 pub const Error = error{
@@ -23,6 +24,9 @@ pub const Executor = struct {
     tmp_dir: []const u8 = "/tmp",
     /// `sudo -v` succeeded once already.
     sudo_ready: bool = false,
+    /// The live status line, on a terminal: commands report their output
+    /// to it, and it is hidden while `sudo -v` asks for a password.
+    progress: ?*Progress = null,
     failure: checks.Failure = .{ .message = "" },
 
     fn arena(e: *Executor) Allocator {
@@ -80,6 +84,8 @@ pub const Executor = struct {
         if (!e.sudoAllowed(a))
             return e.fail(a.pos, "this action needs root, but sudo is disabled ({s})", .{if (a.sudo == .never) "sudo: false" else "--sudo never"});
         if (e.sudo_ready) return;
+        if (e.progress) |p| p.pause();
+        defer if (e.progress) |p| p.@"resume"();
         const code = e.sys().runAttached(e.arena(), &.{ "sudo", "-v" }) catch |err| return e.lift(err);
         if (code != 0) return e.fail(a.pos, "sudo authentication failed", .{});
         e.sudo_ready = true;
@@ -90,6 +96,9 @@ pub const Executor = struct {
     fn command(e: *Executor, a: config.Action, argv: []const []const u8, options: system.RunOptions, root: bool) Error!void {
         var full = argv;
         var opts = options;
+        if (e.progress) |p| if (!opts.interactive) {
+            opts.watch = p.watch();
+        };
         if (root) {
             try e.ensureSudo(a);
             // Pass the environment through `env`, which sudo would drop.

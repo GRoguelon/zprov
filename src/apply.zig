@@ -9,6 +9,7 @@ const resolve = @import("resolve.zig");
 const checks = @import("checks.zig");
 const execute = @import("execute.zig");
 const secrets = @import("secrets.zig");
+const Progress = @import("progress.zig").Progress;
 
 pub const Confirm = enum {
     /// Ask once for all changes.
@@ -27,6 +28,8 @@ pub const Options = struct {
     /// Hides fetched secret values in what is printed.
     masker: ?*const secrets.Resolver = null,
     style: Style = .plain,
+    /// Live status line while a step runs (on a terminal only).
+    progress: ?*Progress = null,
 };
 
 pub const Result = enum {
@@ -131,11 +134,18 @@ pub fn run(
             }
         }
 
-        try stepLine(w, st, n, st.paint(.unknown, "…"), s.id);
-        try secrets.Resolver.writeMasked(options.masker, w, summaryOf(now));
-        try w.writeByte('\n');
-        try w.flush();
-        executor.apply(s.action.*) catch |err| switch (err) {
+        if (options.progress) |p| {
+            try w.flush();
+            p.begin(n, s.id, summaryOf(now));
+        } else {
+            try stepLine(w, st, n, st.paint(.unknown, "…"), s.id);
+            try secrets.Resolver.writeMasked(options.masker, w, summaryOf(now));
+            try w.writeByte('\n');
+            try w.flush();
+        }
+        const result = executor.apply(s.action.*);
+        if (options.progress) |p| p.end();
+        result catch |err| switch (err) {
             error.ApplyFailed => {
                 try writeFailure(w, n, s.id, options, executor.failure);
                 sum.failed += 1;
@@ -145,6 +155,11 @@ pub fn run(
             else => return err,
         };
         try stepLine(w, st, n, st.paint(.ok, "✓"), s.id);
+        if (options.progress != null) {
+            // The running line is gone: keep what was done on this one.
+            try secrets.Resolver.writeMasked(options.masker, w, summaryOf(now));
+            try w.writeAll("  ");
+        }
         try w.print("{f}\n", .{st.paint(.ok, "done")});
         sum.applied += 1;
     }
@@ -448,4 +463,22 @@ test "an edit of a file nothing creates fails during apply" {
     const sum = try fx.apply(null, .{ .confirm = .never });
     try testing.expectEqual(Summary{ .result = .failed, .failed = 1 }, sum);
     try testing.expect(std.mem.find(u8, fx.out.written(), "'/home/me/missing' does not exist") != null);
+}
+
+test "with a live status line, the result replaces it" {
+    var fx: Fixture = undefined;
+    try fx.init("actions:\n  - file: /home/me/a\n    content: \"a\\n\"\n", home, &.{});
+    defer fx.deinit();
+    var p: Progress = .{ .w = &fx.out.writer, .width = 80 };
+    fx.executor.progress = &p;
+    const sum = try fx.apply(null, .{ .confirm = .never, .progress = &p });
+    try testing.expectEqual(Summary{ .result = .applied, .applied = 1 }, sum);
+    try testing.expectEqualStrings(
+        "\n" ++
+            "\r\x1b[2K    1 ⠋ default#1  create file +1" ++
+            "\r\x1b[2K" ++
+            "    1 ✓ default#1  create file +1  done\n" ++
+            "\nApplied 1, failed 0\n",
+        fx.out.written(),
+    );
 }
