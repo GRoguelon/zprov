@@ -9,6 +9,7 @@ const resolve = @import("resolve.zig");
 const check = @import("check.zig");
 const context = @import("context.zig");
 const template = @import("template.zig");
+const checks = @import("checks.zig");
 const suggest = @import("suggest.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
@@ -128,49 +129,9 @@ fn machineFacts(ctx: Context, opts: cli.Options) !?facts_mod.Facts {
     return try facts_mod.simulate(ctx.arena, detected, s);
 }
 
-/// Why a step does or does not run on a machine (before `when:`, which
-/// needs the template engine).
-pub const Status = union(enum) {
-    applies,
-    skipped: []const u8,
-    /// `when:` could not be evaluated.
-    unknown: []const u8,
-};
-
-/// The machine a plan is evaluated for: its facts and, to evaluate
-/// `when:`, the template scope (null skips `when:`).
-pub const Machine = struct {
-    arena: Allocator,
-    facts: facts_mod.Facts,
-    scope: ?*const template.Scope = null,
-};
-
-pub fn stepStatus(m: Machine, a: config.Action) Allocator.Error!Status {
-    if (!facts_mod.matchesAny(m.facts, a.platforms)) return .{ .skipped = "not for this platform" };
-    const by_platform: Status = switch (a.kind) {
-        .install, .uninstall => |p| choiceStatus(p.choices, m.facts),
-        .service => |s| choiceStatus(s.name.choices, m.facts),
-        .file, .edit, .delete, .run => .applies,
-    };
-    if (by_platform != .applies) return by_platform;
-    const when = a.when orelse return .applies;
-    const scope = m.scope orelse return .applies;
-    var tdiag: template.Diagnostic = .{};
-    const ev: template.Evaluator = .{ .arena = m.arena, .diag = &tdiag };
-    const value = if (template.parseExpression(m.arena, when.value, &tdiag)) |e| ev.eval(e, scope) else |err| err;
-    const v = value catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return .{ .unknown = try std.fmt.allocPrint(m.arena, "when: {s}", .{tdiag.message}) },
-    };
-    if (!v.truthy()) return .{ .skipped = try std.fmt.allocPrint(m.arena, "when: {s} is false", .{when.value}) };
-    return .applies;
-}
-
-fn choiceStatus(choices: anytype, f: facts_mod.Facts) Status {
-    const i = facts_mod.choose(choices, f) orelse return .{ .skipped = "no override for this platform" };
-    if (choices[i].value == null) return .{ .skipped = "nothing to do on this platform" };
-    return .applies;
-}
+pub const Status = checks.Status;
+pub const Machine = checks.Machine;
+pub const stepStatus = checks.stepStatus;
 
 fn writePlatform(w: *Io.Writer, f: facts_mod.Facts) Io.Writer.Error!void {
     try w.print("{t}", .{f.os});
