@@ -263,7 +263,9 @@ pub const Executor = struct {
                 break :blk out;
             },
         };
-        try e.command(a, argv, options, a.sudo == .always);
+        var with_input = options;
+        if (r.stdin) |t| with_input.stdin = c.render(t) catch |err| return e.lift(err);
+        try e.command(a, argv, with_input, a.sudo == .always);
     }
 
     fn service(e: *Executor, a: config.Action, svc: config.Service) Error!void {
@@ -488,6 +490,25 @@ test "apt uses sudo and a non-interactive frontend" {
     defer fx.deinit();
     try testing.expectEqual(@as(?[]const u8, null), try fx.applyAll());
     try testing.expectEqualStrings("sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y git", fx.ran()[fx.ran().len - 1]);
+}
+
+test "run passes stdin to the command only" {
+    var fx = try Fixture.init(
+        \\vars: { token: t0k }
+        \\actions:
+        \\  - run: gh auth login --with-token
+        \\    stdin: "{{ vars.token }}"
+        \\    skip_if: gh auth status
+    , mac, &.{}, &.{
+        .{ .argv = "/bin/sh -c gh auth status", .code = 1 },
+        .{ .argv = "/bin/sh -c gh auth login --with-token" },
+    });
+    defer fx.deinit();
+    _ = try fx.checker.check(fx.steps[0].action.*);
+    try fx.executor.apply(fx.steps[0].action.*);
+    const inputs = fx.fake.inputs.items;
+    try testing.expectEqual(@as(?[]const u8, null), inputs[0]);
+    try testing.expectEqualStrings("t0k", inputs[inputs.len - 1].?);
 }
 
 test "failed commands report their exit code and output" {

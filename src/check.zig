@@ -89,7 +89,7 @@ const Checker = struct {
                 try c.command(r.command);
                 if (r.skip_if) |cmd| try c.command(cmd);
                 if (r.run_if) |cmd| try c.command(cmd);
-                for ([_]?Text{ r.cwd, r.creates }) |t| if (t) |v| try c.text(v);
+                for ([_]?Text{ r.cwd, r.creates, r.stdin }) |t| if (t) |v| try c.text(v);
                 for (r.env) |v| try c.text(v.value);
             },
             .service => |s| for (s.name.choices) |choice| {

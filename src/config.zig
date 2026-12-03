@@ -118,6 +118,9 @@ pub const Run = struct {
     skip_if: ?Command = null,
     /// Run only when this command exits 0.
     run_if: ?Command = null,
+    /// Given to the command on standard input (rendered as a template), so
+    /// secrets need not appear in its arguments.
+    stdin: ?Text = null,
 
     pub const EnvVar = struct {
         name: []const u8,
@@ -683,13 +686,14 @@ const Decoder = struct {
 
     fn run(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!Run {
         var out: Run = .{ .command = try d.command(te.value, "'run' command") };
-        const K = enum { cwd, env, creates, skip_if, run_if };
+        const K = enum { cwd, env, creates, skip_if, run_if, stdin };
         for (rest) |e| switch (try d.fieldKey(K, e, .run)) {
             .cwd => out.cwd = try d.nonEmptyText(e.value, "'cwd'"),
             .env => out.env = try d.env(e.value),
             .creates => out.creates = try d.nonEmptyText(e.value, "'creates'"),
             .skip_if => out.skip_if = try d.command(e.value, "'skip_if'"),
             .run_if => out.run_if = try d.command(e.value, "'run_if'"),
+            .stdin => out.stdin = try d.text(e.value, "'stdin'"),
         };
         return out;
     }
@@ -1109,6 +1113,17 @@ test "run actions" {
     try testing.expectEqual(@as(usize, 6), argv.len);
     try testing.expectEqualStrings("-bool", argv[4].value);
     try testing.expectEqual(@as(usize, 3), actions[2].kind.run.run_if.?.argv.len);
+}
+
+test "run stdin" {
+    var t = try expectConfig(
+        \\actions:
+        \\  - run: gh auth login --with-token
+        \\    stdin: "{{ secrets.gh }}"
+    );
+    defer t.deinit();
+    try testing.expectEqualStrings("{{ secrets.gh }}", t.config.profiles[0].actions[0].kind.run.stdin.?.value);
+    try expectInvalid("actions:\n  - run: x\n    stdin: [a]\n", 3, 12, "'stdin' must be a string, found a list");
 }
 
 test "run errors" {
