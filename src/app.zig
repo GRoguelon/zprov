@@ -7,6 +7,8 @@ const cli = @import("cli.zig");
 const config = @import("config.zig");
 const resolve = @import("resolve.zig");
 const check = @import("check.zig");
+const context = @import("context.zig");
+const template = @import("template.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
 const platform = @import("platform.zig");
@@ -57,7 +59,14 @@ fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {
 fn list(ctx: Context, opts: cli.Options) !cli.ExitCode {
     const loaded = (try load(ctx, opts)) orelse return .usage;
     const f = (try machineFacts(ctx, opts)) orelse return .usage;
-    try writePlan(ctx.stdout, loaded.config, loaded.resolved, f);
+    const scope = try context.rootScope(
+        ctx.arena,
+        loaded.resolved,
+        f,
+        try context.fromEnviron(ctx.arena, ctx.environ),
+        try context.placeholderSecrets(ctx.arena, loaded.resolved.secrets),
+    );
+    try writePlan(ctx.stdout, loaded.config, loaded.resolved, .{ .arena = ctx.arena, .facts = f, .scope = &scope });
     return .ok;
 }
 
@@ -86,15 +95,37 @@ fn machineFacts(ctx: Context, opts: cli.Options) !?facts_mod.Facts {
 pub const Status = union(enum) {
     applies,
     skipped: []const u8,
+    /// `when:` could not be evaluated.
+    unknown: []const u8,
 };
 
-pub fn stepStatus(a: config.Action, f: facts_mod.Facts) Status {
-    if (!facts_mod.matchesAny(f, a.platforms)) return .{ .skipped = "not for this platform" };
-    return switch (a.kind) {
-        .install, .uninstall => |p| choiceStatus(p.choices, f),
-        .service => |s| choiceStatus(s.name.choices, f),
+/// The machine a plan is evaluated for: its facts and, to evaluate
+/// `when:`, the template scope (null skips `when:`).
+pub const Machine = struct {
+    arena: Allocator,
+    facts: facts_mod.Facts,
+    scope: ?*const template.Scope = null,
+};
+
+pub fn stepStatus(m: Machine, a: config.Action) Allocator.Error!Status {
+    if (!facts_mod.matchesAny(m.facts, a.platforms)) return .{ .skipped = "not for this platform" };
+    const by_platform: Status = switch (a.kind) {
+        .install, .uninstall => |p| choiceStatus(p.choices, m.facts),
+        .service => |s| choiceStatus(s.name.choices, m.facts),
         .file, .edit, .delete, .run => .applies,
     };
+    if (by_platform != .applies) return by_platform;
+    const when = a.when orelse return .applies;
+    const scope = m.scope orelse return .applies;
+    var tdiag: template.Diagnostic = .{};
+    const ev: template.Evaluator = .{ .arena = m.arena, .diag = &tdiag };
+    const value = if (template.parseExpression(m.arena, when.value, &tdiag)) |e| ev.eval(e, scope) else |err| err;
+    const v = value catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .unknown = try std.fmt.allocPrint(m.arena, "when: {s}", .{tdiag.message}) },
+    };
+    if (!v.truthy()) return .{ .skipped = try std.fmt.allocPrint(m.arena, "when: {s} is false", .{when.value}) };
+    return .applies;
 }
 
 fn choiceStatus(choices: anytype, f: facts_mod.Facts) Status {
@@ -113,7 +144,8 @@ fn writePlatform(w: *Io.Writer, f: facts_mod.Facts) Io.Writer.Error!void {
 
 /// The profile list followed by the resolved steps, each marked with
 /// whether it applies to the machine described by `f`.
-pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, f: facts_mod.Facts) Io.Writer.Error!void {
+pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Machine) (Io.Writer.Error || Allocator.Error)!void {
+    const f = m.facts;
     try w.writeAll("Profiles:\n");
     for (cfg.profiles) |p| {
         try w.print("  {s}", .{p.name.value});
@@ -128,7 +160,7 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, f: fact
 
     var applying: usize = 0;
     for (r.steps) |s| {
-        if (stepStatus(s.action.*, f) == .applies) applying += 1;
+        if (try stepStatus(m, s.action.*) == .applies) applying += 1;
     }
     try w.writeAll("\nPlan for ");
     for (r.profiles, 0..) |p, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", p.name.value });
@@ -139,8 +171,13 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, f: fact
     var id_width: usize = 0;
     for (r.steps) |s| id_width = @max(id_width, s.id.len);
     for (r.steps, 1..) |s, n| {
-        const status = stepStatus(s.action.*, f);
-        try w.print("  {d:>3} {s} {s}", .{ n, if (status == .applies) "✓" else "○", s.id });
+        const status = try stepStatus(m, s.action.*);
+        const mark = switch (status) {
+            .applies => "✓",
+            .skipped => "○",
+            .unknown => "?",
+        };
+        try w.print("  {d:>3} {s} {s}", .{ n, mark, s.id });
         try w.splatByteAll(' ', id_width - s.id.len + 2);
         try w.print("{s:<10}", .{@tagName(s.action.kind)});
         try describe(w, s.action.*, f);
@@ -151,7 +188,7 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, f: fact
         }
         switch (status) {
             .applies => {},
-            .skipped => |why| try w.print("  — {s}", .{why}),
+            .skipped, .unknown => |why| try w.print("  — {s}", .{why}),
         }
         try w.writeByte('\n');
     }
@@ -451,9 +488,9 @@ test "step status per platform" {
     for (actions, expected) |a, e| {
         inline for (.{ mac, debian }, 0..) |machine, k| {
             const want = e[k];
-            switch (stepStatus(a, machine)) {
+            switch (try stepStatus(.{ .arena = arena.allocator(), .facts = machine }, a)) {
                 .applies => try testing.expect(want == null),
-                .skipped => |why| try testing.expectEqualStrings(want.?, why),
+                .skipped, .unknown => |why| try testing.expectEqualStrings(want.?, why),
             }
         }
     }
@@ -461,6 +498,36 @@ test "step status per platform" {
     var out: Io.Writer.Allocating = .init(arena.allocator());
     try describe(&out.writer, actions[1], debian);
     try testing.expectEqualStrings("docker.io (linux.apt)", out.written());
+}
+
+test "step status evaluates when:" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: yaml.Diagnostic = .{};
+    const cfg = try config.parse(a,
+        \\vars: { work: true, port: 22 }
+        \\actions:
+        \\  - run: a
+        \\    when: vars.work and facts.os == "macos"
+        \\  - run: b
+        \\    when: vars.port > 1024
+        \\  - run: c
+        \\    when: env.MISSING == "x"
+        \\  - run: d
+        \\    when: facts.os == "linux"
+        \\    platforms: [linux]
+    , &diag);
+    const r = try resolve.resolve(a, cfg, &.{}, &diag);
+    const mac: facts_mod.Facts = .{ .os = .macos, .arch = "arm64" };
+    const scope = try context.rootScope(a, r, mac, .{ .map = &.{} }, .{ .map = &.{} });
+    const m: Machine = .{ .arena = a, .facts = mac, .scope = &scope };
+    const steps = r.steps;
+    try testing.expectEqual(Status.applies, try stepStatus(m, steps[0].action.*));
+    try testing.expectEqualStrings("when: vars.port > 1024 is false", (try stepStatus(m, steps[1].action.*)).skipped);
+    try testing.expectEqualStrings("when: 'env.MISSING' is undefined", (try stepStatus(m, steps[2].action.*)).unknown);
+    // Platform filters come first.
+    try testing.expectEqualStrings("not for this platform", (try stepStatus(m, steps[3].action.*)).skipped);
 }
 
 test "write facts" {
