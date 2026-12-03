@@ -125,7 +125,8 @@ pub const Checker = struct {
             .edit => |e| c.editFile(e),
             .install => |p| c.packages(p, .install),
             .uninstall => |p| c.packages(p, .uninstall),
-            .run, .service => .{ .unknown = "not checked yet" },
+            .run => |r| c.runCheck(r),
+            .service => |svc| c.service(svc),
         };
     }
 
@@ -293,6 +294,107 @@ pub const Checker = struct {
         if (res.code == 127) return c.fail(pos, "'{s}' is not available on this machine", .{argv[0]});
         if (eql(u8, mgr, "apt")) return res.ok() and std.mem.find(u8, res.stdout, "install ok installed") != null;
         return res.ok();
+    }
+
+    /// Working directory and environment of a `run` action, rendered.
+    pub fn runOptions(c: *Checker, r: config.Run) Error!system.RunOptions {
+        const env = try c.arena.alloc(system.EnvVar, r.env.len);
+        for (r.env, env) |v, *o| o.* = .{ .name = v.name, .value = try c.render(v.value) };
+        return .{ .cwd = if (r.cwd) |cwd| try c.path(cwd) else null, .env = env };
+    }
+
+    pub fn runCommand(c: *Checker, cmd: config.Command, options: system.RunOptions) Error!system.RunResult {
+        switch (cmd) {
+            .shell => |t| return c.sys.shell(c.arena, try c.render(t), options),
+            .argv => |argv| {
+                const rendered = try c.arena.alloc([]const u8, argv.len);
+                for (argv, rendered) |t, *o| o.* = try c.render(t);
+                return c.sys.run(c.arena, rendered, options);
+            },
+        }
+    }
+
+    fn runCheck(c: *Checker, r: config.Run) Error!Outcome {
+        if (r.creates) |t| {
+            if (try c.sys.info(try c.path(t)) != null) return .in_sync;
+        }
+        const options = try c.runOptions(r);
+        if (r.skip_if) |cmd| {
+            if ((try c.runCommand(cmd, options)).ok()) return .in_sync;
+        }
+        if (r.run_if) |cmd| {
+            if (!(try c.runCommand(cmd, options)).ok()) return .in_sync;
+        }
+        if (r.creates == null and r.skip_if == null and r.run_if == null) return .{ .unknown = "will run (no check defined)" };
+        return .{ .change = .{ .summary = "will run" } };
+    }
+
+    pub const ServiceBackend = enum { systemd, launchd, brew };
+
+    pub fn serviceBackend(c: *Checker, selector: @import("platform.zig").Selector, pos: config.Pos) Error!ServiceBackend {
+        const name = blk: {
+            if (selector.qualifier) |q| if (q.kind == .service_manager or std.mem.eql(u8, q.name, "brew")) break :blk q.name;
+            break :blk c.machine.facts.service orelse return c.fail(pos, "no service manager found on this machine", .{});
+        };
+        return std.meta.stringToEnum(ServiceBackend, name) orelse c.fail(pos, "services with {s} are not supported", .{name});
+    }
+
+    const ServiceState = struct { running: bool, enabled: bool };
+
+    fn serviceState(c: *Checker, backend: ServiceBackend, name: []const u8, scope: config.Service.Scope, pos: config.Pos) Error!ServiceState {
+        switch (backend) {
+            .systemd => {
+                const user: []const []const u8 = if (scope == .user) &.{"--user"} else &.{};
+                const active = try c.sys.run(c.arena, try std.mem.concat(c.arena, []const u8, &.{ &.{"systemctl"}, user, &.{ "is-active", name } }), .{});
+                if (active.code == 127) return c.fail(pos, "'systemctl' is not available on this machine", .{});
+                const enabled = try c.sys.run(c.arena, try std.mem.concat(c.arena, []const u8, &.{ &.{"systemctl"}, user, &.{ "is-enabled", name } }), .{});
+                return .{
+                    .running = std.mem.eql(u8, std.mem.trim(u8, active.stdout, " \n"), "active"),
+                    .enabled = std.mem.eql(u8, std.mem.trim(u8, enabled.stdout, " \n"), "enabled"),
+                };
+            },
+            .brew => {
+                const res = try c.sys.run(c.arena, &.{ "brew", "services", "info", name, "--json" }, .{});
+                if (res.code == 127) return c.fail(pos, "'brew' is not available on this machine", .{});
+                if (!res.ok()) return c.fail(pos, "brew services does not know '{s}'", .{name});
+                const Info = struct { running: bool = false, loaded: bool = false };
+                const parsed = std.json.parseFromSliceLeaky([]const Info, c.arena, res.stdout, .{ .ignore_unknown_fields = true }) catch
+                    return c.fail(pos, "unexpected output from 'brew services info'", .{});
+                if (parsed.len == 0) return c.fail(pos, "brew services does not know '{s}'", .{name});
+                return .{ .running = parsed[0].running, .enabled = parsed[0].loaded };
+            },
+            .launchd => {
+                const domain = if (scope == .user) blk: {
+                    const id = try c.sys.run(c.arena, &.{ "id", "-u" }, .{});
+                    break :blk try std.fmt.allocPrint(c.arena, "gui/{s}", .{std.mem.trim(u8, id.stdout, " \n")});
+                } else "system";
+                const target = try std.fmt.allocPrint(c.arena, "{s}/{s}", .{ domain, name });
+                const printed = try c.sys.run(c.arena, &.{ "launchctl", "print", target }, .{});
+                if (printed.code == 127) return c.fail(pos, "'launchctl' is not available on this machine", .{});
+                const loaded = printed.ok();
+                const disabled_list = try c.sys.run(c.arena, &.{ "launchctl", "print-disabled", domain }, .{});
+                const disabled_marker = try std.fmt.allocPrint(c.arena, "\"{s}\" => disabled", .{name});
+                const disabled = std.mem.find(u8, disabled_list.stdout, disabled_marker) != null;
+                return .{
+                    .running = loaded and std.mem.find(u8, printed.stdout, "state = running") != null,
+                    .enabled = loaded and !disabled,
+                };
+            },
+        }
+    }
+
+    fn service(c: *Checker, svc: config.Service) Error!Outcome {
+        const choice = svc.name.choices[facts_mod.choose(svc.name.choices, c.machine.facts).?];
+        const name_text = choice.value.?;
+        const name = try c.render(name_text);
+        const backend = try c.serviceBackend(choice.selector, choice.pos);
+        const state = try c.serviceState(backend, name, svc.scope, name_text.pos);
+        var todo: std.ArrayList([]const u8) = .empty;
+        const want_running = svc.state == .running;
+        if (state.running != want_running) try todo.append(c.arena, if (want_running) "start" else "stop");
+        if (svc.enabled) |want| if (state.enabled != want) try todo.append(c.arena, if (want) "enable" else "disable");
+        if (todo.items.len == 0) return .in_sync;
+        return .{ .change = .{ .summary = try std.fmt.allocPrint(c.arena, "{s} {s} ({t})", .{ try std.mem.join(c.arena, " and ", todo.items), name, backend }) } };
     }
 
     fn delete(c: *Checker, d: config.Delete) Error!Outcome {
@@ -578,6 +680,85 @@ test "install failures" {
     , mac, &.{}, &.{});
     defer u.deinit();
     try expectSummary(u.outcomes[0], .failed, "'brew' is not available on this machine");
+}
+
+test "run" {
+    var t = try checkOnFake(
+        \\actions:
+        \\  - run: install mise
+        \\    creates: ~/.local/bin/mise
+        \\  - run: install other
+        \\    creates: ~/.local/bin/other
+        \\  - run: gh auth login
+        \\    skip_if: gh auth status
+        \\  - run: [defaults, write, x]
+        \\    run_if: [test, "1", "=", "1"]
+        \\  - run: echo always
+        \\  - run: echo maybe
+        \\    run_if: "false"
+    , mac, &.{.{ .path = "/home/me/.local/bin/mise" }}, &.{
+        .{ .argv = "/bin/sh -c gh auth status" },
+        .{ .argv = "test 1 = 1" },
+        .{ .argv = "/bin/sh -c false", .code = 1 },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try testing.expectEqual(Outcome.in_sync, o[0]);
+    try expectSummary(o[1], .change, "will run");
+    try testing.expectEqual(Outcome.in_sync, o[2]);
+    try expectSummary(o[3], .change, "will run");
+    try expectSummary(o[4], .unknown, "will run (no check defined)");
+    try testing.expectEqual(Outcome.in_sync, o[5]);
+    // Checks ran, the actions themselves did not.
+    for (t.fake.ran.items) |cmd| try testing.expect(std.mem.find(u8, cmd, "echo") == null);
+}
+
+test "services" {
+    const debian: facts_mod.Facts = .{ .os = .linux, .arch = "x86_64", .pkg = "apt", .pkg_managers = &.{"apt"}, .service = "systemd" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - service: docker
+        \\    enabled: true
+        \\  - service: sshd
+        \\  - service: { linux.systemd: syncthing }
+        \\    scope: user
+        \\    state: stopped
+    , debian, &.{}, &.{
+        .{ .argv = "systemctl is-active docker", .code = 3, .stdout = "inactive\n" },
+        .{ .argv = "systemctl is-enabled docker", .code = 1, .stdout = "disabled\n" },
+        .{ .argv = "systemctl is-active sshd", .stdout = "active\n" },
+        .{ .argv = "systemctl is-enabled sshd", .stdout = "enabled\n" },
+        .{ .argv = "systemctl --user is-active syncthing", .stdout = "active\n" },
+        .{ .argv = "systemctl --user is-enabled syncthing", .stdout = "enabled\n" },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try expectSummary(o[0], .change, "start and enable docker (systemd)");
+    try testing.expectEqual(Outcome.in_sync, o[1]);
+    try expectSummary(o[2], .change, "stop syncthing (systemd)");
+}
+
+test "services on macOS" {
+    var t = try checkOnFake(
+        \\actions:
+        \\  - service: { macos.brew: colima }
+        \\    enabled: true
+        \\  - service: { macos.launchd: com.example.backup }
+        \\    scope: user
+        \\  - service: { macos.launchd: com.example.off }
+    , mac, &.{}, &.{
+        .{ .argv = "brew services info colima --json", .stdout = "[{\"name\":\"colima\",\"running\":false,\"loaded\":false,\"pid\":null}]" },
+        .{ .argv = "id -u", .stdout = "501\n" },
+        .{ .argv = "launchctl print gui/501/com.example.backup", .stdout = "gui/501/com.example.backup = {\n\tstate = running\n}" },
+        .{ .argv = "launchctl print-disabled gui/501", .stdout = "disabled services = {\n}" },
+        .{ .argv = "launchctl print system/com.example.off", .code = 113 },
+        .{ .argv = "launchctl print-disabled system", .stdout = "" },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try expectSummary(o[0], .change, "start and enable colima (brew)");
+    try testing.expectEqual(Outcome.in_sync, o[1]);
+    try expectSummary(o[2], .change, "start com.example.off (launchd)");
 }
 
 test "skipped steps" {
