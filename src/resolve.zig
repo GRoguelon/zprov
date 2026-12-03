@@ -97,7 +97,7 @@ pub const Override = struct {
 /// Apply `--var` overrides to the merged variables. Only variables the
 /// selected profiles define can be overridden, so a typo is reported rather
 /// than ignored. The value is read like a plain YAML scalar: `true` becomes a
-/// boolean and `8080` a number.
+/// boolean and `8080` a number. It is not a template.
 pub fn overrideVars(arena: Allocator, r: *Resolved, overrides: []const Override, diag: *Diagnostic) Error!void {
     if (overrides.len == 0) return;
     const vars = try arena.dupe(config.Var, r.vars);
@@ -115,6 +115,7 @@ pub fn overrideVars(arena: Allocator, r: *Resolved, overrides: []const Override,
             return error.Invalid;
         };
         v.value = .{ .pos = no_pos, .value = .{ .scalar = .{ .text = o.value, .style = .plain } } };
+        v.literal = true;
     }
     r.vars = vars;
 }

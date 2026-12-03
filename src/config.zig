@@ -209,8 +209,10 @@ pub const Action = struct {
 pub const Var = struct {
     name: []const u8,
     pos: Pos,
-    /// Any YAML value: string, list or mapping.
+    /// Any YAML value: string, list or mapping. Strings are templates.
     value: yaml.Node,
+    /// Set by `--var`: the value is used as is, never as a template.
+    literal: bool = false,
 };
 
 pub const Profile = struct {
