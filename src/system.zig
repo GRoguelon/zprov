@@ -27,6 +27,12 @@ pub const RunOptions = struct {
     cwd: ?[]const u8 = null,
     /// Added to (or overriding) the process environment.
     env: []const EnvVar = &.{},
+    /// Written to the program's standard input (meant for small inputs such
+    /// as a secret; the program should read it before producing output).
+    stdin: ?[]const u8 = null,
+    /// Attach stdin and stderr to the terminal so the program can prompt
+    /// the user; stdout is still captured (e.g. `op signin --raw`).
+    interactive: bool = false,
 };
 
 pub const RunResult = struct {
@@ -313,6 +319,8 @@ pub const RealSystem = struct {
             env_map = try r.environ.clone(arena);
             for (options.env) |v| try env_map.?.put(v.name, v.value);
         }
+        if (options.stdin != null or options.interactive)
+            return r.runWithInput(arena, argv, options, if (env_map) |*m| m else null);
         const res = std.process.run(arena, r.io, .{
             .argv = argv,
             .cwd = if (options.cwd) |c| .{ .path = c } else .inherit,
@@ -334,6 +342,63 @@ pub const RealSystem = struct {
         };
     }
 
+    /// `run` with data on stdin, or attached to the terminal.
+    fn runWithInput(r: *RealSystem, arena: Allocator, argv: []const []const u8, options: RunOptions, env_map: ?*const std.process.Environ.Map) Error!RunResult {
+        const limit: Io.Limit = .limited(16 * 1024 * 1024);
+        var child = std.process.spawn(r.io, .{
+            .argv = argv,
+            .cwd = if (options.cwd) |c| .{ .path = c } else .inherit,
+            .environ_map = env_map,
+            .stdin = if (options.stdin != null) .pipe else .inherit,
+            .stdout = .pipe,
+            .stderr = if (options.interactive) .inherit else .pipe,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.FileNotFound => return .{ .code = 127, .stdout = "", .stderr = try std.fmt.allocPrint(arena, "command not found: {s}", .{argv[0]}) },
+            else => return r.fail("cannot run '{s}': {t}", .{ argv[0], err }),
+        };
+        defer child.kill(r.io);
+        if (options.stdin) |data| {
+            // The program may exit without reading everything; that is its
+            // business, not an error here.
+            child.stdin.?.writeStreamingAll(r.io, data) catch {};
+            child.stdin.?.close(r.io);
+            child.stdin = null;
+        }
+
+        var stdout: []const u8 = "";
+        var stderr: []const u8 = "";
+        if (options.interactive) {
+            var buf: [4096]u8 = undefined;
+            var reader = child.stdout.?.reader(r.io, &buf);
+            stdout = reader.interface.allocRemaining(arena, limit) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return r.fail("reading the output of '{s}' failed: {t}", .{ argv[0], err }),
+            };
+        } else {
+            var buffers: Io.File.MultiReader.Buffer(2) = undefined;
+            var multi: Io.File.MultiReader = undefined;
+            multi.init(arena, r.io, buffers.toStreams(), &.{ child.stdout.?, child.stderr.? });
+            defer multi.deinit();
+            while (multi.fill(64, .none)) |_| {} else |err| switch (err) {
+                error.EndOfStream => {},
+                else => return r.fail("reading the output of '{s}' failed: {t}", .{ argv[0], err }),
+            }
+            multi.checkAnyError() catch |err| return r.fail("reading the output of '{s}' failed: {t}", .{ argv[0], err });
+            stdout = try multi.toOwnedSlice(0);
+            stderr = try multi.toOwnedSlice(1);
+        }
+        const term = child.wait(r.io) catch |err| return r.fail("waiting for '{s}' failed: {t}", .{ argv[0], err });
+        return .{
+            .code = switch (term) {
+                .exited => |code| code,
+                else => null,
+            },
+            .stdout = stdout,
+            .stderr = stderr,
+        };
+    }
+
     fn lastError(ptr: *anyopaque) []const u8 {
         return self(ptr).last_error;
     }
@@ -349,6 +414,8 @@ pub const FakeSystem = struct {
     protected: []const []const u8 = &.{},
     /// Every command run, as argv joined by spaces.
     ran: std.ArrayList([]const u8) = .empty,
+    /// The stdin given to each command in `ran` (null when none).
+    inputs: std.ArrayList(?[]const u8) = .empty,
     arena: Allocator,
 
     pub const File = struct {
@@ -428,10 +495,11 @@ pub const FakeSystem = struct {
         return .{ .user = file.user, .group = file.group };
     }
 
-    fn run(ptr: *anyopaque, _: Allocator, argv: []const []const u8, _: RunOptions) Error!RunResult {
+    fn run(ptr: *anyopaque, _: Allocator, argv: []const []const u8, options: RunOptions) Error!RunResult {
         const f = self(ptr);
         const joined = try std.mem.join(f.arena, " ", argv);
         try f.ran.append(f.arena, joined);
+        try f.inputs.append(f.arena, options.stdin);
         for (f.commands) |c| {
             if (std.mem.eql(u8, c.argv, joined)) return .{ .code = c.code, .stdout = c.stdout, .stderr = "" };
         }
@@ -539,6 +607,14 @@ test "real system on this machine" {
     try testing.expectEqualStrings("x\n", env.stdout);
     const missing = try s.run(a, &.{"/nonexistent/zprov-test-program"}, .{});
     try testing.expectEqual(@as(?u8, 127), missing.code);
+    const fed = try s.run(a, &.{"cat"}, .{ .stdin = "secret\n" });
+    try testing.expectEqualStrings("secret\n", fed.stdout);
+    const fed_env = try s.shell(a, "read v; echo \"$v-$X\"; echo err >&2", .{ .stdin = "in\n", .env = &.{.{ .name = "X", .value = "x" }} });
+    try testing.expectEqualStrings("in-x\n", fed_env.stdout);
+    try testing.expectEqualStrings("err\n", fed_env.stderr);
+    const attached = try s.shell(a, "echo captured", .{ .interactive = true });
+    try testing.expectEqualStrings("captured\n", attached.stdout);
+    try testing.expectEqual(@as(?u8, 127), (try s.run(a, &.{"/nonexistent/x"}, .{ .stdin = "" })).code);
 
     try testing.expect(try s.readFile(a, "/nonexistent/zprov") == null);
     try testing.expect(try s.info("/nonexistent/zprov") == null);
