@@ -16,6 +16,7 @@ pub const context = @import("context.zig");
 pub const check = @import("check.zig");
 pub const diff = @import("diff.zig");
 pub const edit = @import("edit.zig");
+pub const system = @import("system.zig");
 pub const app = @import("app.zig");
 
 test {
