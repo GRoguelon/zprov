@@ -9,6 +9,8 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
 ### Added
 
 - `vars` values are templates: a variable can be computed from facts, the
@@ -21,16 +23,16 @@ A release is published from the section whose heading matches the pushed tag
   completes commands and options, and profiles, action ids and variable
   names from the configuration.
 
+### Changed
+
+- A `vars` value containing `{{`, `{%` or `{#` is now read as a template.
+
 ### Fixed
 
 - The live status line counts wide characters (CJK, emoji) as two columns
   and combining marks as none, so it no longer wraps.
 - Resizing the terminal while a step runs redraws the status line at the
   new width instead of leaving pieces of the old one.
-
-### Changed
-
-- A `vars` value containing `{{`, `{%` or `{#` is now read as a template.
 
 ## [0.2.0] - 2026-12-03
 

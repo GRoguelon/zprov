@@ -42,7 +42,7 @@ binary on your `PATH`:
 | macOS Apple silicon | `zprov-<version>-aarch64-macos.tar.gz` |
 
 ```sh
-version=0.2.0 target=aarch64-macos
+version=0.3.0 target=aarch64-macos
 tar -xzf "zprov-$version-$target.tar.gz"
 install -m 0755 "zprov-$version-$target/zprov" ~/.local/bin/zprov
 zprov version
@@ -319,7 +319,7 @@ Pass a secret to a command on stdin so it stays out of the process list:
 It's written so an LLM can produce a valid `zprov.yaml`, and it's just as
 useful as a reference for people.
 
-## Limits in v0.2
+## Limits in v0.3
 
 - macOS and Linux only; WSL and Windows come later.
 - No package upgrades or version pinning, no `include:`, no tags, no change
