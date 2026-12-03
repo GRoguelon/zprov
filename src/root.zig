@@ -14,6 +14,7 @@ pub const resolve = @import("resolve.zig");
 pub const template = @import("template.zig");
 pub const context = @import("context.zig");
 pub const check = @import("check.zig");
+pub const diff = @import("diff.zig");
 pub const app = @import("app.zig");
 
 test {
