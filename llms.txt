@@ -1,0 +1,454 @@
+# zprov configuration guide (for LLMs and humans)
+
+> zprov provisions a macOS or Linux machine from one YAML file
+> (`zprov.yaml`). It runs an ordered list of actions, checking each one first
+> and changing only what is out of sync. This file is the complete reference
+> for writing that YAML for zprov 0.1.0. Follow it exactly: zprov rejects
+> unknown keys, and its YAML parser is a strict subset of YAML.
+
+## How to work
+
+1. Write `zprov.yaml`.
+2. Run `zprov validate`. It checks syntax, schema, profiles, template syntax,
+   and every `vars.X` / `secrets.X` / `facts.X` reference, without touching
+   the machine. Errors look like `zprov.yaml:12:7: message (did you mean 'x'?)`.
+3. Run `zprov plan --secrets skip` to see what would change, without
+   fetching secrets. Add `--platform linux.apt` (or another selector) to
+   preview another platform.
+4. `zprov render <id>` prints the rendered content of one `file` action.
+5. `zprov facts` lists the values available as `facts.*` on this machine.
+
+Never tell the user to run `zprov apply -y` on a config that hasn't been
+validated and planned.
+
+## File structure
+
+Each YAML document (separated by a line `---`) is one profile. Top-level keys
+of a document, all optional:
+
+```yaml
+profile: default          # name; omitted means "default"
+description: Base setup   # shown by `zprov list`
+extends: [base]           # list of profile names; their actions run first
+vars: {}                  # mapping name -> any YAML value
+secrets: {}               # mapping name -> secret source
+actions: []               # ordered list of actions
+```
+
+Rules:
+
+- No other top-level keys exist (no `include`, `tags`, `handlers`, `hosts`).
+- Profile names and action ids are unique across the whole file.
+- `extends` takes a list of names (a single name also works). Cycles are an
+  error.
+- With `-p work`, zprov runs the actions of `work`'s parents first (depth
+  first, each profile once), then `work`'s own. Without `-p`, it uses the
+  profile named `default`.
+- `vars` and `secrets` merge across the selected profiles; a later profile
+  overrides an earlier one with the same name.
+- `--var name=value` on the command line overrides a variable that is
+  defined in the file. It cannot add new variables.
+
+## Actions
+
+Every action is a mapping with exactly ONE type key (`install`, `uninstall`,
+`file`, `edit`, `delete`, `run`, `service`) plus optional fields for that
+type and these common fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | name | Used by `--only`, `--skip`, `--from`, `render`. Default id: `<profile>#<n>` (1-based). |
+| `name` | string | Label shown in the output. |
+| `platforms` | list of selectors | Run only on these platforms; skipped elsewhere. |
+| `when` | expression | Run only if true. A bare expression, NOT wrapped in `{{ }}`. |
+| `sudo` | `auto` \| `true` \| `false` | Default `auto`: root for apt/dnf/pacman, system services, files the user cannot write. Never for brew. |
+
+### install / uninstall
+
+Ensure packages are present (`install`) or absent (`uninstall`). No other
+fields besides the common ones. No versions, no upgrades.
+
+```yaml
+- install: git                     # one package
+- install: [git, curl, jq]         # several
+- install:                         # per platform: most specific selector wins
+    macos.brew: podman
+    macos.cask: [firefox, ghostty] # brew casks
+    linux.apt: docker.io
+    linux.dnf: [docker, docker-compose]
+    linux.pacman: docker
+    default: docker                # any other platform
+- install:
+    macos.brew: mas
+    default: ~                     # explicitly nothing elsewhere
+- uninstall: [nano, telnet]
+```
+
+If no selector matches and there is no `default`, the action is skipped.
+Package selectors may use a package manager (`brew`, `cask`, `apt`, `dnf`,
+`pacman`) or a distro, never a service manager. Package repositories (brew
+taps, apt sources) have no action: use `file` for the source list and `run`
+for the key or `brew tap`.
+
+### file
+
+Ensure a file, directory or symlink exists with the given content and
+attributes.
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| (type key) `file` | path | | `~` is expanded. Templated. |
+| `type` | `file` \| `directory` \| `link` | `file` | |
+| `content` | string | | Inline content. Use a `\|` block scalar. |
+| `source` | path | | File to copy, relative to the YAML file's directory. |
+| `template` | bool | `false` | Render `content`/`source` as a template. |
+| `target` | path | | Required with `type: link`; only allowed there. |
+| `mode` | quoted octal string | keep / umask | `"0644"`, `"0600"`, `"0755"`. Always quote it. |
+| `owner`, `group` | string | unchanged | |
+
+Rules:
+
+- `content` and `source` are mutually exclusive.
+- `type: directory` takes no `content`, `source` or `target`.
+- `type: link` requires `target` and takes no `content`, `source` or `mode`.
+- `template: true` requires `content` or `source`.
+- With neither `content` nor `source`, only existence, mode and owner are
+  managed.
+- Parent directories are created. Writes are atomic.
+- zprov refuses to replace an existing directory with a file or link.
+- Content is written exactly as given, so a `|` block ends with one newline.
+
+```yaml
+- id: gitconfig
+  file: ~/.gitconfig
+  template: true
+  mode: "0644"
+  content: |
+    [user]
+      name = {{ vars.name }}
+      email = {{ vars.email }}
+    {% if facts.os == "macos" %}
+    [credential]
+      helper = osxkeychain
+    {% endif %}
+- file: ~/.config/starship.toml
+  source: files/starship.toml
+- file: ~/.local/bin
+  type: directory
+  mode: "0755"
+- file: ~/.zshrc
+  type: link
+  target: ~/dotfiles/zshrc
+```
+
+### edit
+
+Change parts of an existing file. If the file doesn't exist, `plan` shows `?`
+and `apply` fails unless an earlier step creates it: put a `file` action
+without `content` before the `edit` to create it empty when missing. At least
+one of `lines`, `replace`, `block`, `absent` is required.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `lines` | list of single-line strings | Each exact line must exist; missing ones are appended. |
+| `replace` | list of `{match, with}` | Lines matching the glob `match` become `with`. If nothing matches and `with` isn't present, `with` is appended. |
+| `absent` | list of single-line strings | These exact lines must not exist. |
+| `block` | `{marker, content, comment, template}` | A managed block between `BEGIN`/`END` marker comments. `marker` and `content` are required; `comment` defaults to `#`; `template` defaults to `false`. |
+
+Rules:
+
+- Matching uses globs (`*` = any run of characters, `?` = one character), not
+  regex. A glob must match the WHOLE line: use `"*PermitRootLogin *"` to match
+  the directive with leading whitespace or a `#` in front.
+- A line cannot be in both `lines` and `absent`.
+- Rules other than `block` ignore the lines inside the managed block.
+
+```yaml
+- edit: /etc/ssh/sshd_config
+  lines:
+    - "PasswordAuthentication no"
+  replace:
+    - match: "*PermitRootLogin *"
+      with: "PermitRootLogin no"
+  absent: ["UseDNS yes"]
+  block:
+    marker: "zprov:ssh-hardening"
+    comment: "#"
+    content: |
+      ClientAliveInterval 300
+```
+
+### delete
+
+Ensure a path does not exist.
+
+```yaml
+- delete: ~/.old_vimrc
+- delete: ~/.cache/legacy
+  recursive: true          # required to remove a non-empty directory
+```
+
+### run
+
+Run a command. A string runs through `/bin/sh -c`; a list runs the program
+directly without a shell (each item one argument).
+
+| Field | Type | Meaning |
+|---|---|---|
+| (type key) `run` | string or list | The command. Templated. |
+| `creates` | path | Skip if this path exists. |
+| `skip_if` | command | Skip if it exits 0. |
+| `run_if` | command | Run only if it exits 0. |
+| `cwd` | path | Working directory. |
+| `env` | mapping | Extra environment variables (`NAME: value`). Templated. |
+| `stdin` | string | Sent to the command's standard input. Templated. |
+
+Rules:
+
+- Without `creates`, `skip_if` or `run_if`, the command runs on EVERY apply
+  and the plan shows `?`. Always add a check unless running every time is
+  intended.
+- `skip_if` and `run_if` also run during `plan`, so they must be read-only.
+- Pass secrets with `stdin:` (or `env:`), never inline in the command line.
+- `skip_if`/`run_if` never receive `stdin`.
+
+```yaml
+- run: curl -fsSL https://mise.run | sh
+  creates: ~/.local/bin/mise
+- run: mise install
+  cwd: ~/
+  skip_if: mise ls --missing --quiet
+- run: [defaults, write, com.apple.dock, autohide, -bool, "true"]
+  platforms: [macos]
+  run_if: test "$(defaults read com.apple.dock autohide)" != 1
+- run: gh auth login --with-token
+  stdin: "{{ secrets.github_token }}"
+  skip_if: gh auth status
+```
+
+### service
+
+Ensure a service is running or stopped, and optionally enabled at boot or
+login.
+
+| Field | Type | Default |
+|---|---|---|
+| (type key) `service` | name, or per-platform mapping | |
+| `state` | `running` \| `stopped` | `running` |
+| `enabled` | bool | unmanaged |
+| `scope` | `system` \| `user` | `system` |
+
+Service selectors use a service manager (`linux.systemd`, `macos.launchd`),
+`macos.brew` (for `brew services`), an OS or a distro, never `apt`/`dnf`/
+`pacman`. Service names contain no whitespace. A launchd service needs its
+plist written by an earlier `file` action (`~/Library/LaunchAgents/<label>.plist`
+for `scope: user`, `/Library/LaunchDaemons/<label>.plist` for `system`).
+
+```yaml
+- service:
+    linux.systemd: docker
+    macos.brew: colima
+  state: running
+  enabled: true
+- service:
+    linux.systemd: podman.socket
+  platforms: [linux]
+  scope: user
+```
+
+## Platform selectors
+
+Syntax: `os` or `os.qualifier`. Used in `platforms:`, in per-platform
+mappings (`install`, `uninstall`, `service`, secrets) and with `--platform`.
+
+- OS: `macos`, `linux`.
+- macOS qualifiers: `brew`, `cask` (packages), `launchd` (services).
+- Linux qualifiers: `apt`, `dnf`, `pacman` (packages), `systemd`
+  (services), distros: `debian`, `ubuntu`, `linuxmint`, `pop`, `fedora`,
+  `rhel`, `centos`, `rocky`, `almalinux`, `arch`, `manjaro`, `endeavouros`,
+  `opensuse`, `alpine`, `nixos`.
+- `default`: only as a key in a per-platform mapping, as the fallback.
+- Specificity: distro (`linux.ubuntu`) > manager (`linux.apt`) > OS
+  (`linux`) > `default`. Ties go to the first one written.
+- Windows and WSL are not supported in 0.1.0.
+
+## Variables
+
+```yaml
+vars:
+  email: ada@example.com
+  work: true          # plain true/false become booleans
+  port: 8080          # plain integers become numbers ("0644" stays a string)
+  plugins: [git, fzf, zoxide]
+  git: { name: Ada, signing: false }
+```
+
+Variable values are NOT templates: `editor: "{{ ... }}"` stays literal.
+Compute per-platform values in the template that uses them, or define the
+variable in a platform-specific profile.
+
+## Secrets
+
+Each secret has exactly one source, or a per-platform mapping of sources
+(selector keys: an OS or a distro only).
+
+```yaml
+secrets:
+  github_token:
+    1password: op://Personal/GitHub/token            # `op read`; must start with op://
+  npm_token:
+    bitwarden: { item: npm, field: password }        # field defaults to the login password
+  api_key:
+    bitwarden: my-item                               # item name or id
+  work_email:
+    keychain: { service: zprov, account: work_email } # macOS Keychain; both required
+  db_password:
+    secret-tool: { service: db, user: me }           # libsecret attributes, at least one
+  other:
+    command: pass show other                         # stdout, trailing newline trimmed
+  ssh_key:
+    macos: { keychain: { service: ssh, account: main } }
+    linux: { 1password: op://Personal/SSH/private_key }
+```
+
+Use a secret as `{{ secrets.name }}` in a template, `env:` or `stdin:`.
+Secrets are fetched only when a step needs one, so an earlier step can
+install the password manager CLI. Values are masked as `••••••` in all
+output. Never put a secret value directly in the YAML.
+
+## Templates
+
+Where templates apply:
+
+- Always: string fields such as paths, `run` commands, `creates`, `cwd`,
+  `env` values, `stdin`, `owner`, `group`, `target`, `source`, `lines`,
+  `replace`, `absent`.
+- Only with `template: true`: `file` content (inline or from `source`) and
+  `edit` block content.
+- `when:` is a bare expression without `{{ }}`.
+
+Syntax (a Jinja subset):
+
+```
+{{ expr }}                         output
+{% if expr %}…{% elif expr %}…{% else %}…{% endif %}
+{% for x in list %}…{% endfor %}   loop.index (from 1), loop.first, loop.last
+{# comment #}
+{%- … -%}  {{- … -}}               trim whitespace on that side
+```
+
+A line holding only a `{% … %}` tag is removed entirely, so block tags can
+sit on their own lines in file content.
+
+Expressions:
+
+- Names: `vars.x`, `facts.x`, `env.NAME`, `secrets.x`, `loop.*`, loop
+  variables. Nested access with dots: `vars.git.name`.
+- Literals: `"text"` or `'text'`, integers, `true`, `false`, lists `["a", "b"]`.
+- Operators: `== != < > <= >=`, `and`, `or`, `not`, `in` (list membership),
+  parentheses.
+- Filters: `default("x")` (only for names that are not defined), `upper`,
+  `lower`, `trim`, `join(", ")`, `quote` (shell single quotes).
+
+Facts (`zprov facts` shows the real values):
+
+| Fact | Example |
+|---|---|
+| `facts.os` | `macos`, `linux` |
+| `facts.os_version` | `15.2` |
+| `facts.distro`, `facts.distro_version`, `facts.distro_like` | `ubuntu`, `24.04`, `debian` (empty on macOS) |
+| `facts.arch` | `arm64`, `x86_64` |
+| `facts.wsl` | `false` |
+| `facts.pkg` | `brew`, `apt`, `dnf`, `pacman` |
+| `facts.pkg_managers` | `[brew, cask]` |
+| `facts.service` | `launchd`, `systemd` |
+| `facts.hostname`, `facts.user`, `facts.home` | |
+
+## YAML subset
+
+Supported: block mappings and lists, flow `[a, b]` and `{k: v}`, plain,
+single- and double-quoted scalars, `|` and `>` block scalars (with `-`/`+`
+chomping), comments, `---` between documents, `~`/`null`.
+
+Not supported: anchors and aliases (`&a`, `*a`, `<<:`), tags (`!!str`),
+directives, complex keys, plain scalars spanning several lines, content on
+the `---` line.
+
+## Common mistakes
+
+1. A value starting with `{{` must be quoted: `run: "{{ vars.cmd }}"`, not
+   `run: {{ vars.cmd }}` (YAML would read a mapping).
+2. `when: "{{ vars.work }}"` is wrong. Write `when: vars.work`.
+3. Two type keys in one action (`file:` and `run:`) is an error. Split it
+   into two actions.
+4. A `run` without `creates`/`skip_if`/`run_if` runs on every apply.
+5. An `edit` on a file that may not exist fails during apply. Add a `file`
+   action before it, without `content`, to create it empty.
+6. Globs in `edit` match the whole line. `PermitRootLogin*` won't match
+   `#PermitRootLogin yes`; use `*PermitRootLogin *`.
+7. `install: {linux.systemd: x}` and `service: {linux.apt: x}` are errors.
+   Package mappings select package managers, service mappings select
+   service managers.
+8. Variables are not templates, and `--var` cannot define new variables.
+9. Unknown keys are errors, with a "did you mean" suggestion. There is no
+   `state: absent` on `install`: use `uninstall`. There is no `copy`,
+   `template`, `package`, `command` or `shell` action type.
+10. `mode: 0644` without quotes works, but always quote modes so the value
+    is never mistaken for a number.
+
+## Complete example
+
+```yaml
+profile: default
+description: Every machine
+vars:
+  name: Ada Lovelace
+  email: ada@example.com
+  plugins: [git, fzf, zoxide]
+secrets:
+  github_token:
+    1password: op://Personal/GitHub/token
+actions:
+  - id: cli
+    install: [git, curl, jq, ripgrep]
+  - install:
+      macos.cask: ghostty
+      default: ~
+  - install:
+      macos.brew: 1password-cli
+      linux.apt: 1password-cli
+  - id: gitconfig
+    file: ~/.gitconfig
+    template: true
+    mode: "0644"
+    content: |
+      [user]
+        name = {{ vars.name }}
+        email = {{ vars.email }}
+  - file: ~/.zshrc
+  - edit: ~/.zshrc
+    block:
+      marker: "zprov:plugins"
+      template: true
+      content: |
+        {% for p in vars.plugins %}
+        plugin {{ p }}
+        {% endfor %}
+  - id: gh-auth
+    run: gh auth login --with-token
+    stdin: "{{ secrets.github_token }}"
+    skip_if: gh auth status
+  - service:
+      linux.systemd: ssh
+    platforms: [linux]
+    state: running
+    enabled: true
+---
+profile: work
+extends: [default]
+vars:
+  email: ada@work.example
+actions:
+  - install: [awscli, terraform]
+    when: facts.arch == "arm64" or facts.os == "linux"
+```
