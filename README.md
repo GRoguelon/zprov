@@ -148,6 +148,7 @@ Without a terminal (CI, scripts), `apply` needs `-y`.
 | `-f, --file <path>` | Configuration file (`-` reads stdin). |
 | `-p, --profile <name>` | Profile to apply; repeatable. Default: `default`. |
 | `--var key=value` | Override a variable defined in the file; repeatable. |
+| `--color <when>` | `auto` (default: only on a terminal, off with `NO_COLOR` or `TERM=dumb`), `always` or `never`. |
 | `--only <id>` / `--skip <id>` | Run only, or skip, these actions; repeatable. |
 | `--from <id>` | Start at this action (resume after a failure). |
 | `--keep-going` | Continue after a failure instead of stopping. |

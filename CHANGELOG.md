@@ -9,6 +9,12 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+### Added
+
+- Colored output: status marks, diffs, the plan summary, prompts and
+  configuration errors. `--color auto|always|never`; `auto` colors only a
+  terminal and honours `NO_COLOR` and `TERM=dumb`.
+
 ## [0.1.1] - 2026-12-03
 
 ### Fixed
