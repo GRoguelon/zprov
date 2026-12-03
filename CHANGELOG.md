@@ -9,6 +9,17 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
+### Fixed
+
+- A failing package manager (for example Homebrew unable to write its
+  cache) made every package look not installed, so `apply` would try to
+  reinstall them all. zprov now lists the installed packages once per
+  package manager and reports the step as failed when that listing fails.
+- Package checks run one command per package manager instead of one per
+  package, which makes plans with long package lists much faster.
+
 ## [0.1.0] - 2026-12-03
 
 First release.
