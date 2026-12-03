@@ -17,6 +17,9 @@ A release is published from the section whose heading matches the pushed tag
   single `{{ … }}` keeps its type, so `work: "{{ facts.hostname == 'x' }}"`
   is a boolean for `when:`. `validate` checks these templates and reports
   a variable that uses itself. `--var` values stay literal.
+- Shell completion for bash and zsh: `zprov completion bash|zsh`. It
+  completes commands and options, and profiles, action ids and variable
+  names from the configuration.
 
 ### Fixed
 
