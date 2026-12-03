@@ -23,10 +23,7 @@ pub const ExitCode = enum(u8) {
     interrupted = 130,
 };
 
-pub const Var = struct {
-    name: []const u8,
-    value: []const u8,
-};
+pub const Var = @import("resolve.zig").Override;
 
 pub const Options = struct {
     command: Command = .help,

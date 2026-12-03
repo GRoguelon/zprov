@@ -88,6 +88,37 @@ pub fn resolve(arena: Allocator, cfg: config.Config, selected: []const []const u
     return .{ .profiles = order.items, .vars = vars.items, .secrets = secrets.items, .steps = steps.items };
 }
 
+/// A `--var name=value` from the command line.
+pub const Override = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+/// Apply `--var` overrides to the merged variables. Only variables the
+/// selected profiles define can be overridden, so a typo is reported rather
+/// than ignored. The value is read like a plain YAML scalar: `true` becomes a
+/// boolean and `8080` a number.
+pub fn overrideVars(arena: Allocator, r: *Resolved, overrides: []const Override, diag: *Diagnostic) Error!void {
+    if (overrides.len == 0) return;
+    const vars = try arena.dupe(config.Var, r.vars);
+    for (overrides) |o| {
+        const v = for (vars) |*v| {
+            if (std.mem.eql(u8, v.name, o.name)) break v;
+        } else {
+            const names = try arena.alloc([]const u8, vars.len);
+            for (vars, names) |v, *n| n.* = v.name;
+            const message = if (suggest.closest(o.name, names)) |s|
+                try std.fmt.allocPrint(arena, "--var: unknown variable '{s}' (did you mean '{s}'?)", .{ o.name, s })
+            else
+                try std.fmt.allocPrint(arena, "--var: unknown variable '{s}' (define it under 'vars:' first)", .{o.name});
+            diag.* = .{ .pos = no_pos, .message = message };
+            return error.Invalid;
+        };
+        v.value = .{ .pos = no_pos, .value = .{ .scalar = .{ .text = o.value, .style = .plain } } };
+    }
+    r.vars = vars;
+}
+
 /// Replace the item with the same name (keeping its place) or append.
 fn mergeByName(comptime T: type, arena: Allocator, list: *std.ArrayList(T), item: T) Allocator.Error!void {
     for (list.items) |*existing| {
@@ -258,6 +289,26 @@ test "parents first, vars overridden by later profiles" {
     try testing.expectEqualStrings("email", r.vars[0].name);
     try testing.expectEqualStrings("me@work.com", r.vars[0].value.value.scalar.text);
     try testing.expectEqualStrings("nvim", r.vars[1].value.value.scalar.text);
+}
+
+test "--var overrides a merged variable" {
+    var f = try Fixture.init(sample);
+    defer f.deinit();
+    var r = try f.resolved(&.{"pro"});
+    try overrideVars(f.arena.allocator(), &r, &.{ .{ .name = "editor", .value = "hx" }, .{ .name = "editor", .value = "vim" } }, &f.diag);
+    try testing.expectEqualStrings("me@work.com", r.vars[0].value.value.scalar.text);
+    try testing.expectEqualStrings("vim", r.vars[1].value.value.scalar.text);
+    try testing.expectEqual(@as(usize, 2), r.vars.len);
+}
+
+test "--var rejects unknown variables" {
+    var f = try Fixture.init(sample);
+    defer f.deinit();
+    var r = try f.resolved(&.{});
+    try testing.expectError(error.Invalid, overrideVars(f.arena.allocator(), &r, &.{.{ .name = "emial", .value = "x" }}, &f.diag));
+    try testing.expectEqualStrings("--var: unknown variable 'emial' (did you mean 'email'?)", f.diag.message);
+    try testing.expectError(error.Invalid, overrideVars(f.arena.allocator(), &r, &.{.{ .name = "zzzzzz", .value = "x" }}, &f.diag));
+    try testing.expectEqualStrings("--var: unknown variable 'zzzzzz' (define it under 'vars:' first)", f.diag.message);
 }
 
 test "shared parents appear once" {

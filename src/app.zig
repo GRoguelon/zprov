@@ -691,7 +691,14 @@ pub fn load(ctx: Context, opts: cli.Options) !?Loaded {
         error.OutOfMemory => return err,
     };
     const selected = if (opts.profiles.len > 0) opts.profiles else try envProfiles(ctx);
-    const resolved = resolve.resolve(ctx.arena, cfg, selected, &diag) catch |err| switch (err) {
+    var resolved = resolve.resolve(ctx.arena, cfg, selected, &diag) catch |err| switch (err) {
+        error.Invalid, error.Syntax => {
+            try report(ctx.stderr, found.path, found.source, diag);
+            return null;
+        },
+        error.OutOfMemory => return err,
+    };
+    resolve.overrideVars(ctx.arena, &resolved, opts.vars, &diag) catch |err| switch (err) {
         error.Invalid, error.Syntax => {
             try report(ctx.stderr, found.path, found.source, diag);
             return null;
