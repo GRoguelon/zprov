@@ -18,6 +18,9 @@ A release is published from the section whose heading matches the pushed tag
   and the last line the step's command printed (masked like the rest).
   Prompts from other programs, such as sudo's within `brew install`, stay
   visible. Piped output is unchanged.
+- Ctrl-C during `apply` lets the running step finish or fail, then stops
+  before the next one and exits with 130; a second Ctrl-C stops at once.
+  A file being written is never left half-written.
 
 ## [0.1.1] - 2026-12-03
 

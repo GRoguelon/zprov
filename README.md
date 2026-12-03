@@ -141,6 +141,11 @@ out of sync are **changed**.
 
 Without a terminal (CI, scripts), `apply` needs `-y`.
 
+Ctrl-C before or between steps stops zprov at once. While a step runs, zprov
+lets it finish or fail (the step's command gets the Ctrl-C too), then stops
+before the next step; steps already applied stay applied. Press Ctrl-C again
+to stop at once.
+
 ### Options
 
 | Option | |
@@ -179,6 +184,7 @@ Action ids are the `id:` you give an action, or `<profile>#<n>` (shown by
 | 3 | Usage or configuration error |
 | 4 | A secret could not be fetched (`zprov secrets`) |
 | 5 | Aborted at the prompt |
+| 130 | Interrupted with Ctrl-C |
 
 Because `plan` exits with 2 when something would change, it doubles as a
 drift check in scripts.
