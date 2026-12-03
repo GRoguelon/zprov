@@ -9,6 +9,19 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+### Added
+
+- `vars` values are templates: a variable can be computed from facts, the
+  environment, secrets or other variables. It is computed when first used,
+  so a secret is only fetched when a step needs it. A value that is a
+  single `{{ … }}` keeps its type, so `work: "{{ facts.hostname == 'x' }}"`
+  is a boolean for `when:`. `validate` checks these templates and reports
+  a variable that uses itself. `--var` values stay literal.
+
+### Changed
+
+- A `vars` value containing `{{`, `{%` or `{#` is now read as a template.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

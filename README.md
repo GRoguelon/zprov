@@ -241,8 +241,8 @@ The most specific selector wins: `linux.ubuntu` > `linux.apt` > `linux` >
 
 ### Templates
 
-String fields (paths, commands, `env:`) are templates. `file` content and
-`edit` blocks are templates only with `template: true`. The syntax is a
+String fields (paths, commands, `env:`, `vars` values) are templates.
+`file` content and `edit` blocks are templates only with `template: true`. The syntax is a
 small Jinja subset:
 
 ```
@@ -254,6 +254,18 @@ small Jinja subset:
 
 Templates can read `vars`, `facts` (see `zprov facts`), `env` and `secrets`.
 `zprov validate` reports unknown names with suggestions.
+
+A variable can be computed from facts, the environment, secrets or other
+variables. A value that is a single `{{ … }}` keeps its type, so it works
+in `when:`:
+
+```yaml
+vars:
+  email: "{{ facts.user }}@example.com"
+  work: "{{ facts.hostname == 'mbp-work' }}"   # a boolean, not a string
+```
+
+`--var` values are taken as they are, not as templates.
 
 ### Secrets
 
@@ -296,7 +308,6 @@ useful as a reference for people.
 - No package upgrades or version pinning, no `include:`, no tags, no change
   handlers (restart a service when a file changes).
 - `edit` matches globs, not regular expressions.
-- `vars` values are plain values, not templates.
 - Removing an action from the file doesn't undo it; use `uninstall` or
   `delete`.
 

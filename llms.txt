@@ -283,9 +283,23 @@ vars:
   git: { name: Ada, signing: false }
 ```
 
-Variable values are NOT templates: `editor: "{{ ... }}"` stays literal.
-Compute per-platform values in the template that uses them, or define the
-variable in a platform-specific profile.
+String values are templates (see Templates below). They can read `facts`, `env`,
+`secrets` and other variables, and are computed when first used, so a
+secret is only fetched if a step needs the variable. A value that is
+exactly one `{{ expr }}` keeps the expression's type:
+
+```yaml
+vars:
+  user: "{{ facts.user }}"
+  email: "{{ vars.user }}@example.com"         # uses another variable
+  work: "{{ facts.hostname == 'mbp-work' }}"   # boolean: `when: vars.work` works
+  tools: "{{ ['git', 'fzf'] }}"                # list
+  greeting: "hi {{ vars.user }}"               # text around it: always a string
+```
+
+Quote templated values: a plain `{{ ... }}` is read by YAML as a mapping. A
+variable must not use itself, directly or through others (`validate`
+reports it). `--var` values are literal, never templates.
 
 ## Secrets
 
@@ -389,7 +403,7 @@ the `---` line.
 7. `install: {linux.systemd: x}` and `service: {linux.apt: x}` are errors.
    Package mappings select package managers, service mappings select
    service managers.
-8. Variables are not templates, and `--var` cannot define new variables.
+8. `--var` cannot define new variables, and its values are not templates.
 9. Unknown keys are errors, with a "did you mean" suggestion. There is no
    `state: absent` on `install`: use `uninstall`. There is no `copy`,
    `template`, `package`, `command` or `shell` action type.
