@@ -12,6 +12,7 @@ const template = @import("template.zig");
 const checks = @import("checks.zig");
 const system = @import("system.zig");
 const execute = @import("execute.zig");
+const secrets_mod = @import("secrets.zig");
 const apply_mod = @import("apply.zig");
 const suggest = @import("suggest.zig");
 const yaml = @import("yaml.zig");
@@ -45,6 +46,7 @@ pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .facts => facts(ctx, opts),
         .render => renderCommand(ctx, opts),
         .plan => plan(ctx, opts),
+        .secrets => secretsCommand(ctx, opts),
         .apply => if (opts.dry_run) plan(ctx, opts) else applyCommand(ctx, opts),
         else => unreachable,
     };
@@ -179,7 +181,7 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Mach
         const mark = switch (status) {
             .applies => "✓",
             .skipped => "○",
-            .unknown => "?",
+            .unknown, .pending => "?",
         };
         try w.print("  {d:>3} {s} {s}", .{ n, mark, s.id });
         try w.splatByteAll(' ', id_width - s.id.len + 2);
@@ -192,7 +194,7 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Mach
         }
         switch (status) {
             .applies => {},
-            .skipped, .unknown => |why| try w.print("  — {s}", .{why}),
+            .skipped, .unknown, .pending => |why| try w.print("  — {s}", .{why}),
         }
         try w.writeByte('\n');
     }
@@ -242,22 +244,37 @@ const Planned = struct {
     summary: PlanSummary,
     checker: *checks.Checker,
     real: *system.RealSystem,
+    resolver: *secrets_mod.Resolver,
 };
 
 fn planSteps(ctx: Context, opts: cli.Options) !?Planned {
     const loaded = (try load(ctx, opts)) orelse return null;
     const f = (try machineFacts(ctx, opts)) orelse return null;
     const selected = (try selectSteps(ctx, opts, loaded.resolved.steps)) orelse return null;
+    const real = try ctx.arena.create(system.RealSystem);
+    real.* = .{ .io = ctx.io, .environ = ctx.environ, .gpa = ctx.arena };
+    // Secrets are fetched when a step first needs them; never for a
+    // simulated platform or with --secrets skip.
+    const use_placeholders = opts.secrets == .skip or opts.platform != null;
+    const resolver = try ctx.arena.create(secrets_mod.Resolver);
+    resolver.* = .{
+        .arena = ctx.arena,
+        .sys = real.system(),
+        .facts = f,
+        .secrets = loaded.resolved.secrets,
+        .bw_session = env(ctx, "BW_SESSION"),
+    };
     const scope = try ctx.arena.create(template.Scope);
     scope.* = try context.rootScope(
         ctx.arena,
         loaded.resolved,
         f,
         try context.fromEnviron(ctx.arena, ctx.environ),
-        try context.placeholderSecrets(ctx.arena, loaded.resolved.secrets),
+        if (use_placeholders)
+            try context.placeholderSecrets(ctx.arena, loaded.resolved.secrets)
+        else
+            try context.lazySecrets(ctx.arena, resolver),
     );
-    const real = try ctx.arena.create(system.RealSystem);
-    real.* = .{ .io = ctx.io, .environ = ctx.environ, .gpa = ctx.arena };
     const checker = try ctx.arena.create(checks.Checker);
     checker.* = .{
         .arena = ctx.arena,
@@ -275,8 +292,11 @@ fn planSteps(ctx: Context, opts: cli.Options) !?Planned {
     try writePlatform(w, f);
     if (opts.platform != null) try w.writeAll(" (simulated)");
     try w.writeByte('\n');
-    if (loaded.resolved.secrets.len > 0)
-        try w.print("secrets  {d} not resolved (password managers are not supported yet; placeholders used)\n", .{loaded.resolved.secrets.len});
+    if (loaded.resolved.secrets.len > 0) {
+        if (use_placeholders) {
+            try w.print("secrets  {d} replaced by placeholders ({s})\n", .{ loaded.resolved.secrets.len, if (opts.platform != null) "simulated platform" else "--secrets skip" });
+        } else try w.print("secrets  {d} fetched when first needed\n", .{loaded.resolved.secrets.len});
+    }
     try w.writeByte('\n');
 
     const steps = loaded.resolved.steps;
@@ -284,8 +304,8 @@ fn planSteps(ctx: Context, opts: cli.Options) !?Planned {
     for (steps, outcomes, selected) |s, *o, sel| {
         o.* = if (sel) try checker.check(s.action.*) else .{ .skipped = "not selected" };
     }
-    const summary = try writeOutcomes(w, loaded.path, steps, outcomes, f, !opts.no_diff);
-    return .{ .loaded = loaded, .steps = steps, .outcomes = outcomes, .summary = summary, .checker = checker, .real = real };
+    const summary = try writeOutcomes(w, loaded.path, steps, outcomes, f, !opts.no_diff, resolver);
+    return .{ .loaded = loaded, .steps = steps, .outcomes = outcomes, .summary = summary, .checker = checker, .real = real, .resolver = resolver };
 }
 
 fn plan(ctx: Context, opts: cli.Options) !cli.ExitCode {
@@ -306,6 +326,8 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
         return .failed;
     }
 
+    // From here on, password managers may ask to sign in on the terminal.
+    p.resolver.interactive = tty;
     var executor: execute.Executor = .{
         .checker = p.checker,
         .sudo_mode = switch (opts.sudo) {
@@ -328,6 +350,7 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
             .keep_going = opts.keep_going,
             .show_diff = !opts.no_diff,
             .config_path = p.loaded.path,
+            .masker = p.resolver,
         },
     );
     return switch (sum.result) {
@@ -356,7 +379,9 @@ pub fn writeOutcomes(
     outcomes: []const checks.Outcome,
     f: facts_mod.Facts,
     show_diff: bool,
+    masker: ?*const secrets_mod.Resolver,
 ) Io.Writer.Error!PlanSummary {
+    const masked = secrets_mod.Resolver.writeMasked;
     var sum: PlanSummary = .{};
     var id_width: usize = 0;
     for (steps) |s| id_width = @max(id_width, s.id.len);
@@ -365,7 +390,7 @@ pub fn writeOutcomes(
             .in_sync => "✓",
             .create => "+",
             .change => "~",
-            .unknown => "?",
+            .unknown, .pending => "?",
             .skipped => "○",
             .failed => "✗",
         };
@@ -379,12 +404,22 @@ pub fn writeOutcomes(
                 sum.in_sync += 1;
             },
             .create, .change => |ch| {
-                try w.print("  — {s}\n", .{ch.summary});
+                try w.writeAll("  — ");
+                try masked(masker, w, ch.summary);
+                try w.writeByte('\n');
                 sum.changes += 1;
-                if (show_diff) if (ch.diff) |d| try writeDiff(w, d.text);
+                if (show_diff) if (ch.diff) |d| try writeDiff(w, d.text, masker);
             },
             .unknown => |why| {
-                try w.print("  — {s}\n", .{why});
+                try w.writeAll("  — ");
+                try masked(masker, w, why);
+                try w.writeByte('\n');
+                sum.unknown += 1;
+            },
+            .pending => |p| {
+                try w.writeAll("  — ");
+                try masked(masker, w, p.message);
+                try w.writeByte('\n');
                 sum.unknown += 1;
             },
             .skipped => |why| {
@@ -393,9 +428,10 @@ pub fn writeOutcomes(
             },
             .failed => |fail| {
                 try w.writeAll("  — failed\n");
-                if (fail.pos) |pos| {
-                    try w.print("        {s}:{d}:{d}: {s}\n", .{ config_path, pos.line, pos.col, fail.message });
-                } else try w.print("        {s}\n", .{fail.message});
+                try w.writeAll("        ");
+                if (fail.pos) |pos| try w.print("{s}:{d}:{d}: ", .{ config_path, pos.line, pos.col });
+                try masked(masker, w, fail.message);
+                try w.writeByte('\n');
                 sum.failed += 1;
             },
         }
@@ -406,9 +442,61 @@ pub fn writeOutcomes(
     return sum;
 }
 
-fn writeDiff(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
+pub fn writeDiff(w: *Io.Writer, text: []const u8, masker: ?*const secrets_mod.Resolver) Io.Writer.Error!void {
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
-    while (lines.next()) |line| try w.print("        {s}\n", .{line});
+    while (lines.next()) |line| {
+        try w.writeAll("        ");
+        try secrets_mod.Resolver.writeMasked(masker, w, line);
+        try w.writeByte('\n');
+    }
+}
+
+/// Fetch every secret of the selected profiles and report each one.
+fn secretsCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const loaded = (try load(ctx, opts)) orelse return .usage;
+    const f = try facts_mod.detectSystem(ctx.arena, ctx.io, ctx.environ);
+    const all = loaded.resolved.secrets;
+    if (all.len == 0) {
+        try ctx.stdout.writeAll("No secrets in the selected profiles.\n");
+        return .ok;
+    }
+    var real: system.RealSystem = .{ .io = ctx.io, .environ = ctx.environ, .gpa = ctx.arena };
+    var resolver: secrets_mod.Resolver = .{
+        .arena = ctx.arena,
+        .sys = real.system(),
+        .facts = f,
+        .secrets = all,
+        .bw_session = env(ctx, "BW_SESSION"),
+        .interactive = Io.File.stdin().isTty(ctx.io) catch false,
+    };
+    var width: usize = 0;
+    for (all) |s| width = @max(width, s.name.len);
+    var failed: usize = 0;
+    const w = ctx.stdout;
+    for (all) |s| {
+        try w.print("  {s}", .{s.name});
+        try w.splatByteAll(' ', width - s.name.len + 2);
+        if (facts_mod.choose(s.source.choices, f)) |i| {
+            if (s.source.choices[i].value) |source| try w.print("{s:<12}", .{switch (source) {
+                .onepassword => "1password",
+                .bitwarden => "bitwarden",
+                .keychain => "keychain",
+                .secret_tool => "secret-tool",
+                .command => "command",
+            }}) else try w.print("{s:<12}", .{"-"});
+        } else try w.print("{s:<12}", .{"-"});
+        try w.flush();
+        if (resolver.get(s.name)) |value| {
+            try w.print("✓ {s}\n", .{if (opts.reveal) value else secrets_mod.mask_text});
+        } else |err| switch (err) {
+            error.Unavailable => {
+                try w.print("✗ {s}\n", .{resolver.reason});
+                failed += 1;
+            },
+            error.OutOfMemory => return err,
+        }
+    }
+    return if (failed > 0) .secrets else .ok;
 }
 
 fn renderCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
@@ -776,7 +864,7 @@ test "step status per platform" {
             const want = e[k];
             switch (try stepStatus(.{ .arena = arena.allocator(), .facts = machine }, a)) {
                 .applies => try testing.expect(want == null),
-                .skipped, .unknown => |why| try testing.expectEqualStrings(want.?, why),
+                .skipped, .unknown, .pending => |why| try testing.expectEqualStrings(want.?, why),
             }
         }
     }
@@ -846,7 +934,7 @@ test "plan output" {
         .{ .failed = .{ .pos = .{ .line = 6, .col = 11 }, .message = "boom" } },
     };
     var out: Io.Writer.Allocating = .init(a);
-    const sum = try writeOutcomes(&out.writer, "z.yaml", r.steps, &outcomes, .{ .os = .macos, .arch = "arm64" }, true);
+    const sum = try writeOutcomes(&out.writer, "z.yaml", r.steps, &outcomes, .{ .os = .macos, .arch = "arm64" }, true, null);
     try testing.expectEqualStrings(
         \\    1 ✓ default#1  install   git  — up to date
         \\    2 ~ default#2  file      /etc/x  — update content +1 -1

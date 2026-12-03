@@ -162,6 +162,26 @@ pub const Resolver = struct {
         return value orelse r.unavailable("Bitwarden item '{s}' has no field '{s}'", .{ item, field });
     }
 
+    /// Write `text` with every fetched secret value replaced by `mask_text`.
+    pub fn writeMasked(r: ?*const Resolver, w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+        const resolver = r orelse return w.writeAll(text);
+        var start: usize = 0;
+        var i: usize = 0;
+        outer: while (i < text.len) {
+            for (resolver.values.items) |v| {
+                if (v.len >= 3 and std.mem.startsWith(u8, text[i..], v)) {
+                    try w.writeAll(text[start..i]);
+                    try w.writeAll(mask_text);
+                    i += v.len;
+                    start = i;
+                    continue :outer;
+                }
+            }
+            i += 1;
+        }
+        try w.writeAll(text[start..]);
+    }
+
     /// `text` with every fetched secret value replaced by `mask_text`.
     pub fn mask(r: *const Resolver, arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
         var out = text;
@@ -318,4 +338,7 @@ test "masking" {
     try testing.expectEqualStrings("token=•••••• and ••••••!", try r.mask(a, "token=s3cr3t and s3cr3t!"));
     // Too short to mask safely.
     try testing.expectEqualStrings("xy", try r.mask(a, "xy"));
+    var out: std.Io.Writer.Allocating = .init(a);
+    try Resolver.writeMasked(r, &out.writer, "a s3cr3ts3cr3t xy");
+    try testing.expectEqualStrings("a •••••••••••• xy", out.written());
 }

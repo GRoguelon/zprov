@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !u8 {
     switch (opts.command) {
         .help => try stdout.writeAll(cli.usage),
         .version => try stdout.print("zprov {s}\n", .{zprov.version}),
-        .validate, .list, .facts, .render, .plan, .apply => {
+        .validate, .list, .facts, .render, .plan, .apply, .secrets => {
             const code = try zprov.app.run(.{
                 .arena = arena,
                 .io = init.io,
@@ -41,10 +41,6 @@ pub fn main(init: std.process.Init) !u8 {
                 .stderr = stderr,
             }, opts);
             return @backingInt(code);
-        },
-        else => {
-            try stderr.print("zprov: '{t}' is not implemented yet\n", .{opts.command});
-            return @backingInt(cli.ExitCode.failed);
         },
     }
     return @backingInt(cli.ExitCode.ok);

@@ -47,6 +47,10 @@ pub const Executor = struct {
                 break :blk error.ApplyFailed;
             },
             error.SystemError, error.AccessDenied => e.fail(null, "{s}", .{e.sys().lastError()}),
+            error.SecretUnavailable => blk: {
+                e.failure = e.checker.failure;
+                break :blk error.ApplyFailed;
+            },
         };
     }
 

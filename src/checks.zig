@@ -20,6 +20,8 @@ pub const Status = union(enum) {
     skipped: []const u8,
     /// `when:` could not be evaluated.
     unknown: []const u8,
+    /// `when:` needs a secret that cannot be fetched yet.
+    pending: []const u8,
 };
 
 /// The machine a plan is evaluated for: its facts and, to evaluate
@@ -45,6 +47,7 @@ pub fn stepStatus(m: Machine, a: config.Action) Allocator.Error!Status {
     const value = if (template.parseExpression(m.arena, when.value, &tdiag)) |e| ev.eval(e, scope) else |err| err;
     const v = value catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.Unavailable => return .{ .pending = try std.fmt.allocPrint(m.arena, "when: {s}", .{tdiag.message}) },
         else => return .{ .unknown = try std.fmt.allocPrint(m.arena, "when: {s}", .{tdiag.message}) },
     };
     if (!v.truthy()) return .{ .skipped = try std.fmt.allocPrint(m.arena, "when: {s} is false", .{when.value}) };
@@ -79,12 +82,15 @@ pub const Outcome = union(enum) {
     change: Change,
     /// Would run, but cannot be checked in advance.
     unknown: []const u8,
+    /// Needs a secret that cannot be fetched yet (e.g. its password
+    /// manager is installed by an earlier step).
+    pending: Failure,
     skipped: []const u8,
     failed: Failure,
 
     pub fn isChange(o: Outcome) bool {
         return switch (o) {
-            .create, .change, .unknown => true,
+            .create, .change, .unknown, .pending => true,
             .in_sync, .skipped, .failed => false,
         };
     }
@@ -93,6 +99,9 @@ pub const Outcome = union(enum) {
 pub const Error = error{
     /// The check could not be done; `Checker.failure` says why.
     CheckFailed,
+    /// A secret the action needs cannot be fetched (yet); the reason is
+    /// in `Checker.failure`.
+    SecretUnavailable,
 } || system.Error;
 
 pub const Checker = struct {
@@ -113,11 +122,13 @@ pub const Checker = struct {
             .applies => {},
             .skipped => |why| return .{ .skipped = why },
             .unknown => |why| return .{ .failed = .{ .pos = a.when.?.pos, .message = why } },
+            .pending => |why| return .{ .pending = .{ .pos = a.when.?.pos, .message = why } },
         }
         const outcome = if (c.simulated) c.simulate(a) else c.checkKind(a);
         return outcome catch |err| switch (err) {
             error.CheckFailed => .{ .failed = c.failure },
             error.SystemError, error.AccessDenied => .{ .failed = .{ .message = c.sys.lastError() } },
+            error.SecretUnavailable => .{ .pending = c.failure },
             error.OutOfMemory => error.OutOfMemory,
         };
     }
@@ -155,6 +166,11 @@ pub const Checker = struct {
         };
     }
 
+    fn secretUnavailable(c: *Checker, pos: config.Pos, message: []const u8) Error {
+        c.failure = .{ .pos = pos, .message = message };
+        return error.SecretUnavailable;
+    }
+
     fn fail(c: *Checker, pos: ?config.Pos, comptime fmt: []const u8, args: anytype) Error {
         c.failure = .{ .pos = pos, .message = try std.fmt.allocPrint(c.arena, fmt, args) };
         return error.CheckFailed;
@@ -174,6 +190,7 @@ pub const Checker = struct {
         const out = if (template.parse(c.arena, source, &tdiag)) |parsed| template.render(ev, parsed, c.machine.scope.?) else |err| err;
         return out catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
+            error.Unavailable => c.secretUnavailable(t.locate(tdiag.offset), tdiag.message),
             else => c.fail(t.locate(tdiag.offset), "{s}", .{tdiag.message}),
         };
     }
@@ -197,6 +214,7 @@ pub const Checker = struct {
         const out = if (template.parse(c.arena, body, &tdiag)) |parsed| template.render(ev, parsed, c.machine.scope.?) else |err| err;
         return out catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
+            error.Unavailable => c.secretUnavailable(src.pos, tdiag.message),
             else => c.fail(src.pos, "in {s}: {s}", .{ full, tdiag.message }),
         };
     }
@@ -518,7 +536,7 @@ fn expectSummary(o: Outcome, tag: std.meta.Tag(Outcome), summary: []const u8) !v
     const text = switch (o) {
         .create, .change => |ch| ch.summary,
         .unknown, .skipped => |s| s,
-        .failed => |f| f.message,
+        .failed, .pending => |f| f.message,
         .in_sync => "",
     };
     try testing.expectEqualStrings(summary, text);
@@ -811,6 +829,30 @@ test "services on macOS" {
     try expectSummary(o[0], .change, "start and enable colima (brew)");
     try testing.expectEqual(Outcome.in_sync, o[1]);
     try expectSummary(o[2], .change, "start com.example.off (launchd)");
+}
+
+test "unavailable secrets make steps unknown" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: yaml.Diagnostic = .{};
+    const cfg = try config.parse(a,
+        \\secrets:
+        \\  gh: { 1password: op://x/y/z }
+        \\actions:
+        \\  - file: /home/me/token
+        \\    template: true
+        \\    content: "{{ secrets.gh }}"
+        \\  - run: echo
+        \\    when: secrets.gh != ""
+    , &diag);
+    const r = try resolve.resolve(a, cfg, &.{}, &diag);
+    var fake: system.FakeSystem = try .init(a, &.{}, &.{});
+    var resolver: @import("secrets.zig").Resolver = .{ .arena = a, .sys = fake.system(), .facts = mac, .secrets = r.secrets };
+    const scope = try context.rootScope(a, r, mac, .{ .map = &.{} }, try context.lazySecrets(a, &resolver));
+    var c: Checker = .{ .arena = a, .sys = fake.system(), .machine = .{ .arena = a, .facts = mac, .scope = &scope }, .home = "/home/me", .config_dir = "/conf" };
+    try expectSummary(try c.check(r.steps[0].action.*), .pending, "'secrets.gh' is unavailable: needs 'op' (1Password CLI), which is not installed");
+    try expectSummary(try c.check(r.steps[1].action.*), .pending, "when: 'secrets.gh' is unavailable: needs 'op' (1Password CLI), which is not installed");
 }
 
 test "skipped steps" {

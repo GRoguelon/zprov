@@ -6,6 +6,7 @@ const Io = std.Io;
 const resolve = @import("resolve.zig");
 const checks = @import("checks.zig");
 const execute = @import("execute.zig");
+const secrets = @import("secrets.zig");
 
 pub const Confirm = enum {
     /// Ask once for all changes.
@@ -21,6 +22,8 @@ pub const Options = struct {
     keep_going: bool = false,
     show_diff: bool = true,
     config_path: []const u8 = "zprov.yaml",
+    /// Hides fetched secret values in what is printed.
+    masker: ?*const secrets.Resolver = null,
 };
 
 pub const Result = enum {
@@ -87,8 +90,8 @@ pub fn run(
                 try w.print("  {d:>3} ○ {s}  skipped: {s}\n", .{ n, s.id, why });
                 continue;
             },
-            .failed => |f| {
-                try writeFailure(w, n, s.id, options.config_path, f);
+            .failed, .pending => |f| {
+                try writeFailure(w, n, s.id, options, f);
                 sum.failed += 1;
                 if (!options.keep_going) break;
                 continue;
@@ -97,7 +100,7 @@ pub fn run(
         }
 
         if (confirm == .each) {
-            const answer = try askStep(w, input, n, s.id, now);
+            const answer = try askStep(w, input, n, s.id, now, options.masker);
             switch (answer) {
                 .yes => {},
                 .no => {
@@ -114,11 +117,13 @@ pub fn run(
             }
         }
 
-        try w.print("  {d:>3} … {s}  {s}\n", .{ n, s.id, summaryOf(now) });
+        try w.print("  {d:>3} … {s}  ", .{ n, s.id });
+        try secrets.Resolver.writeMasked(options.masker, w, summaryOf(now));
+        try w.writeByte('\n');
         try w.flush();
         executor.apply(s.action.*) catch |err| switch (err) {
             error.ApplyFailed => {
-                try writeFailure(w, n, s.id, options.config_path, executor.failure);
+                try writeFailure(w, n, s.id, options, executor.failure);
                 sum.failed += 1;
                 if (!options.keep_going) break;
                 continue;
@@ -143,11 +148,11 @@ fn summaryOf(o: checks.Outcome) []const u8 {
     };
 }
 
-fn writeFailure(w: *Io.Writer, n: usize, id: []const u8, config_path: []const u8, f: checks.Failure) Io.Writer.Error!void {
-    try w.print("  {d:>3} ✗ {s}  failed\n", .{ n, id });
-    if (f.pos) |pos| {
-        try w.print("        {s}:{d}:{d}: {s}\n", .{ config_path, pos.line, pos.col, f.message });
-    } else try w.print("        {s}\n", .{f.message});
+fn writeFailure(w: *Io.Writer, n: usize, id: []const u8, options: Options, f: checks.Failure) Io.Writer.Error!void {
+    try w.print("  {d:>3} ✗ {s}  failed\n        ", .{ n, id });
+    if (f.pos) |pos| try w.print("{s}:{d}:{d}: ", .{ options.config_path, pos.line, pos.col });
+    try secrets.Resolver.writeMasked(options.masker, w, f.message);
+    try w.writeByte('\n');
 }
 
 /// Read a line; true only for "y" or "yes". End of input means no.
@@ -168,9 +173,11 @@ fn readLine(input: ?*Io.Reader) !?[]const u8 {
 
 const Answer = enum { yes, no, all, quit };
 
-fn askStep(w: *Io.Writer, input: ?*Io.Reader, n: usize, id: []const u8, o: checks.Outcome) !Answer {
+fn askStep(w: *Io.Writer, input: ?*Io.Reader, n: usize, id: []const u8, o: checks.Outcome, masker: ?*const secrets.Resolver) !Answer {
     while (true) {
-        try w.print("  {d:>3} ? {s}  {s}\n      Apply this step? [y]es / [n]o / [a]ll remaining / [d]iff / [q]uit ", .{ n, id, summaryOf(o) });
+        try w.print("  {d:>3} ? {s}  ", .{ n, id });
+        try secrets.Resolver.writeMasked(masker, w, summaryOf(o));
+        try w.writeAll("\n      Apply this step? [y]es / [n]o / [a]ll remaining / [d]iff / [q]uit ");
         try w.flush();
         const line = try readLine(input) orelse return .quit;
         if (line.len == 0) continue;
@@ -186,7 +193,11 @@ fn askStep(w: *Io.Writer, input: ?*Io.Reader, n: usize, id: []const u8, o: check
                 };
                 if (d) |text| {
                     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text.text, "\n"), '\n');
-                    while (lines.next()) |l| try w.print("        {s}\n", .{l});
+                    while (lines.next()) |l| {
+                        try w.writeAll("        ");
+                        try secrets.Resolver.writeMasked(masker, w, l);
+                        try w.writeByte('\n');
+                    }
                 } else try w.writeAll("        (no diff for this step)\n");
             },
             else => {},
