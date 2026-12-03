@@ -62,7 +62,7 @@ jobs:
         run: |
           dir="zprov-$VERSION-${{ matrix.name }}"
           mkdir "$dir"
-          cp out/bin/zprov CHANGELOG.md "$dir"/
+          cp out/bin/zprov README.md LICENSE CHANGELOG.md llms.txt "$dir"/
           tar -czf "$dir.tar.gz" "$dir"
       - uses: actions/upload-artifact@v4
         with:
