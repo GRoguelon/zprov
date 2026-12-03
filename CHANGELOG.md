@@ -18,6 +18,13 @@ A release is published from the section whose heading matches the pushed tag
   is a boolean for `when:`. `validate` checks these templates and reports
   a variable that uses itself. `--var` values stay literal.
 
+### Fixed
+
+- The live status line counts wide characters (CJK, emoji) as two columns
+  and combining marks as none, so it no longer wraps.
+- Resizing the terminal while a step runs redraws the status line at the
+  new width instead of leaving pieces of the old one.
+
 ### Changed
 
 - A `vars` value containing `{{`, `{%` or `{#` is now read as a template.
