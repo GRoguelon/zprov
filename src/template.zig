@@ -17,8 +17,8 @@ pub const Value = union(enum) {
     string: []const u8,
     list: []const Value,
     map: []const Field,
-    /// A mapping whose entries are computed when read (used for secrets,
-    /// fetched only when a template needs them).
+    /// A mapping whose entries are computed when read: secrets, fetched
+    /// only when a template needs them, and templated vars.
     lazy: *const Lazy,
 
     pub const Field = struct {
@@ -31,10 +31,12 @@ pub const Value = union(enum) {
         /// The entry `name`, or null when there is none.
         getFn: *const fn (ctx: *anyopaque, name: []const u8) LazyError!?Value,
         hasFn: *const fn (ctx: *anyopaque, name: []const u8) bool,
-        /// Why the last `getFn` returned `error.Unavailable`.
+        /// Why the last `getFn` failed.
         reasonFn: *const fn (ctx: *anyopaque) []const u8,
 
-        pub const LazyError = error{Unavailable} || Allocator.Error;
+        /// `Unavailable`: cannot be obtained now (a secret); `Invalid`: the
+        /// entry cannot be computed (an error in a var's template).
+        pub const LazyError = error{ Unavailable, Invalid } || Allocator.Error;
     };
 
     pub fn get(v: Value, name: []const u8) ?Value {
@@ -496,6 +498,7 @@ pub const Evaluator = struct {
                     const found = l.getFn(l.ctx, a.name) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
                         error.Unavailable => return ev.failAt(error.Unavailable, e.offset, "'{s}' is unavailable: {s}", .{ try ev.pathText(e), l.reasonFn(l.ctx) }),
+                        error.Invalid => return ev.failAt(error.Invalid, e.offset, "'{s}': {s}", .{ try ev.pathText(e), l.reasonFn(l.ctx) }),
                     };
                     return found orelse ev.failAt(error.Undefined, e.offset, "'{s}' is undefined", .{try ev.pathText(e)});
                 }
@@ -890,6 +893,21 @@ const TemplateParser = struct {
         return .{ .name = name, .iter = iter, .body = nodes };
     }
 };
+
+/// Whether `text` holds template syntax; most strings do not and need no
+/// parsing.
+pub fn hasSyntax(text: []const u8) bool {
+    return std.mem.find(u8, text, "{{") != null or std.mem.find(u8, text, "{%") != null or
+        std.mem.find(u8, text, "{#") != null;
+}
+
+/// The value of `t`: a template that is a single `{{ expr }}` keeps the
+/// expression's type (a boolean stays a boolean, a list a list); any other
+/// template renders to a string.
+pub fn evaluate(ev: Evaluator, t: Template, scope: *const Scope) Error!Value {
+    if (t.nodes.len == 1 and t.nodes[0] == .output) return ev.eval(t.nodes[0].output, scope);
+    return .{ .string = try render(ev, t, scope) };
+}
 
 /// Render `t` with the names in `scope`.
 pub fn render(ev: Evaluator, t: Template, scope: *const Scope) Error![]const u8 {
