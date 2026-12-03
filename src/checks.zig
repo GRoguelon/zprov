@@ -117,7 +117,7 @@ pub const Checker = struct {
         const outcome = if (c.simulated) c.simulate(a) else c.checkKind(a);
         return outcome catch |err| switch (err) {
             error.CheckFailed => .{ .failed = c.failure },
-            error.SystemError => .{ .failed = .{ .message = c.sys.lastError() } },
+            error.SystemError, error.AccessDenied => .{ .failed = .{ .message = c.sys.lastError() } },
             error.OutOfMemory => error.OutOfMemory,
         };
     }
@@ -497,7 +497,7 @@ pub fn checkOnFake(src: []const u8, f: facts_mod.Facts, files: []const system.Fa
     const scope = try a.create(template.Scope);
     scope.* = try context.rootScope(a, r, f, .{ .map = &.{.{ .name = "HOME", .value = .{ .string = "/home/me" } }} }, try context.placeholderSecrets(a, r.secrets));
     t.fake = try a.create(system.FakeSystem);
-    t.fake.* = .{ .arena = a, .files = files, .commands = commands };
+    t.fake.* = try .init(a, files, commands);
     var c: Checker = .{
         .arena = a,
         .sys = t.fake.system(),

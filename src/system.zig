@@ -43,6 +43,8 @@ pub const RunResult = struct {
 pub const Error = error{
     /// An unexpected failure; `System.last_error` describes it.
     SystemError,
+    /// Not allowed for this user (a retry through sudo may work).
+    AccessDenied,
 } || Allocator.Error;
 
 pub const System = struct {
@@ -55,6 +57,12 @@ pub const System = struct {
         readLink: *const fn (*anyopaque, Allocator, []const u8) Error!?[]const u8,
         owner: *const fn (*anyopaque, Allocator, []const u8) Error!?Owner,
         run: *const fn (*anyopaque, Allocator, []const []const u8, RunOptions) Error!RunResult,
+        runAttached: *const fn (*anyopaque, Allocator, []const []const u8) Error!?u8,
+        writeFile: *const fn (*anyopaque, Allocator, []const u8, []const u8, ?u12) Error!void,
+        makeDir: *const fn (*anyopaque, []const u8, ?u12) Error!void,
+        setMode: *const fn (*anyopaque, []const u8, u12) Error!void,
+        symlink: *const fn (*anyopaque, Allocator, []const u8, []const u8) Error!void,
+        delete: *const fn (*anyopaque, []const u8, bool) Error!void,
         lastError: *const fn (*anyopaque) []const u8,
     };
 
@@ -88,6 +96,38 @@ pub const System = struct {
         return s.run(arena, &.{ "/bin/sh", "-c", command }, options);
     }
 
+    /// Run a program attached to the terminal (it can prompt the user);
+    /// returns its exit code, null if killed by a signal.
+    pub fn runAttached(s: System, arena: Allocator, argv: []const []const u8) Error!?u8 {
+        return s.vtable.runAttached(s.ptr, arena, argv);
+    }
+
+    /// Replace `path` atomically with `data`. `mode` defaults to the
+    /// existing file's mode (or the umask default for a new file).
+    pub fn writeFile(s: System, arena: Allocator, path: []const u8, data: []const u8, mode: ?u12) Error!void {
+        return s.vtable.writeFile(s.ptr, arena, path, data, mode);
+    }
+
+    /// Create a directory and its parents (`mkdir -p`); `mode` applies to
+    /// the last one.
+    pub fn makeDir(s: System, path: []const u8, mode: ?u12) Error!void {
+        return s.vtable.makeDir(s.ptr, path, mode);
+    }
+
+    pub fn setMode(s: System, path: []const u8, mode: u12) Error!void {
+        return s.vtable.setMode(s.ptr, path, mode);
+    }
+
+    /// Make `path` a symlink to `target`, replacing a file or link there.
+    pub fn symlink(s: System, arena: Allocator, target: []const u8, path: []const u8) Error!void {
+        return s.vtable.symlink(s.ptr, arena, target, path);
+    }
+
+    /// Delete a file, link or (empty, unless `recursive`) directory.
+    pub fn delete(s: System, path: []const u8, recursive: bool) Error!void {
+        return s.vtable.delete(s.ptr, path, recursive);
+    }
+
     pub fn lastError(s: System) []const u8 {
         return s.vtable.lastError(s.ptr);
     }
@@ -117,8 +157,94 @@ pub const RealSystem = struct {
             .readLink = readLink,
             .owner = owner,
             .run = run,
+            .runAttached = runAttached,
+            .writeFile = writeFile,
+            .makeDir = makeDir,
+            .setMode = setMode,
+            .symlink = symlink,
+            .delete = delete,
             .lastError = lastError,
         } };
+    }
+
+    /// Permission problems become `AccessDenied`; anything else a
+    /// described `SystemError`.
+    fn failOp(r: *RealSystem, err: anyerror, op: []const u8, path: []const u8) Error {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        _ = r.fail("cannot {s} '{s}': {t}", .{ op, path, err }) catch {};
+        return switch (err) {
+            error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => error.AccessDenied,
+            else => error.SystemError,
+        };
+    }
+
+    /// A unique temporary name next to `path`, for atomic replacement.
+    fn tempPath(r: *RealSystem, arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+        var bytes: [8]u8 = undefined;
+        r.io.random(&bytes);
+        const dir = std.fs.path.dirname(path) orelse ".";
+        return std.fmt.allocPrint(arena, "{s}/.{s}.zprov-{x}", .{ dir, std.fs.path.basename(path), std.mem.readInt(u64, &bytes, .little) });
+    }
+
+    fn writeFile(ptr: *anyopaque, arena: Allocator, path: []const u8, data: []const u8, mode: ?u12) Error!void {
+        const r = self(ptr);
+        const keep_mode = mode orelse if (try info(ptr, path)) |i| (if (i.kind == .file) i.mode else null) else null;
+        const tmp = try r.tempPath(arena, path);
+        const cwd = Io.Dir.cwd();
+        cwd.writeFile(r.io, .{ .sub_path = tmp, .data = data, .flags = .{ .exclusive = true } }) catch |err|
+            return r.failOp(err, "write", path);
+        errdefer cwd.deleteFile(r.io, tmp) catch {};
+        if (keep_mode) |m| cwd.setFilePermissions(r.io, tmp, .fromMode(m), .{}) catch |err|
+            return r.failOp(err, "set the mode of", path);
+        cwd.rename(tmp, cwd, path, r.io) catch |err| return r.failOp(err, "replace", path);
+    }
+
+    fn makeDir(ptr: *anyopaque, path: []const u8, mode: ?u12) Error!void {
+        const r = self(ptr);
+        Io.Dir.cwd().createDirPath(r.io, path) catch |err| return r.failOp(err, "create directory", path);
+        if (mode) |m| try setMode(ptr, path, m);
+    }
+
+    fn setMode(ptr: *anyopaque, path: []const u8, mode: u12) Error!void {
+        const r = self(ptr);
+        Io.Dir.cwd().setFilePermissions(r.io, path, .fromMode(mode), .{}) catch |err|
+            return r.failOp(err, "set the mode of", path);
+    }
+
+    fn symlink(ptr: *anyopaque, arena: Allocator, target: []const u8, path: []const u8) Error!void {
+        const r = self(ptr);
+        const tmp = try r.tempPath(arena, path);
+        const cwd = Io.Dir.cwd();
+        cwd.symLink(r.io, target, tmp, .{}) catch |err| return r.failOp(err, "create link", path);
+        errdefer cwd.deleteFile(r.io, tmp) catch {};
+        cwd.rename(tmp, cwd, path, r.io) catch |err| return r.failOp(err, "replace", path);
+    }
+
+    fn delete(ptr: *anyopaque, path: []const u8, recursive: bool) Error!void {
+        const r = self(ptr);
+        const i = (try info(ptr, path)) orelse return;
+        const cwd = Io.Dir.cwd();
+        const result = if (i.kind != .directory)
+            cwd.deleteFile(r.io, path)
+        else if (recursive)
+            cwd.deleteTree(r.io, path)
+        else
+            cwd.deleteDir(r.io, path);
+        result catch |err| return r.failOp(err, "delete", path);
+    }
+
+    fn runAttached(ptr: *anyopaque, _: Allocator, argv: []const []const u8) Error!?u8 {
+        const r = self(ptr);
+        var child = std.process.spawn(r.io, .{ .argv = argv }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.FileNotFound => return 127,
+            else => return r.fail("cannot run '{s}': {t}", .{ argv[0], err }),
+        };
+        const term = child.wait(r.io) catch |err| return r.fail("waiting for '{s}' failed: {t}", .{ argv[0], err });
+        return switch (term) {
+            .exited => |code| code,
+            else => null,
+        };
     }
 
     fn self(ptr: *anyopaque) *RealSystem {
@@ -217,8 +343,10 @@ pub const RealSystem = struct {
 // A machine in memory, for tests
 
 pub const FakeSystem = struct {
-    files: []const File = &.{},
+    files: std.ArrayList(File) = .empty,
     commands: []const Command = &.{},
+    /// Paths under these prefixes cannot be written (to exercise sudo).
+    protected: []const []const u8 = &.{},
     /// Every command run, as argv joined by spaces.
     ran: std.ArrayList([]const u8) = .empty,
     arena: Allocator,
@@ -240,6 +368,12 @@ pub const FakeSystem = struct {
         stdout: []const u8 = "",
     };
 
+    pub fn init(arena: Allocator, files: []const File, commands: []const Command) Allocator.Error!FakeSystem {
+        var f: FakeSystem = .{ .arena = arena, .commands = commands };
+        try f.files.appendSlice(arena, files);
+        return f;
+    }
+
     pub fn system(f: *FakeSystem) System {
         return .{ .ptr = f, .vtable = &.{
             .readFile = readFile,
@@ -247,6 +381,12 @@ pub const FakeSystem = struct {
             .readLink = readLink,
             .owner = owner,
             .run = run,
+            .runAttached = runAttached,
+            .writeFile = writeFile,
+            .makeDir = makeDir,
+            .setMode = setMode,
+            .symlink = symlink,
+            .delete = delete,
             .lastError = lastError,
         } };
     }
@@ -255,9 +395,17 @@ pub const FakeSystem = struct {
         return @ptrCast(@alignCast(ptr));
     }
 
-    fn find(f: *FakeSystem, path: []const u8) ?File {
-        for (f.files) |file| if (std.mem.eql(u8, file.path, path)) return file;
+    pub fn find(f: *FakeSystem, path: []const u8) ?*File {
+        for (f.files.items) |*file| if (std.mem.eql(u8, file.path, path)) return file;
         return null;
+    }
+
+    fn checkWritable(f: *FakeSystem, path: []const u8) Error!void {
+        for (f.protected) |prefix| if (std.mem.startsWith(u8, path, prefix)) return error.AccessDenied;
+    }
+
+    fn put(f: *FakeSystem, file: File) Allocator.Error!void {
+        if (f.find(file.path)) |existing| existing.* = file else try f.files.append(f.arena, file);
     }
 
     fn readFile(ptr: *anyopaque, _: Allocator, path: []const u8) Error!?[]const u8 {
@@ -290,6 +438,57 @@ pub const FakeSystem = struct {
         return .{ .code = 127, .stdout = "", .stderr = "command not found" };
     }
 
+    fn runAttached(ptr: *anyopaque, arena: Allocator, argv: []const []const u8) Error!?u8 {
+        return (try run(ptr, arena, argv, .{})).code;
+    }
+
+    fn writeFile(ptr: *anyopaque, _: Allocator, path: []const u8, data: []const u8, mode: ?u12) Error!void {
+        const f = self(ptr);
+        try f.checkWritable(path);
+        const old = f.find(path);
+        try f.put(.{
+            .path = path,
+            .content = try f.arena.dupe(u8, data),
+            .mode = mode orelse if (old) |o| o.mode else 0o644,
+            .user = if (old) |o| o.user else "me",
+            .group = if (old) |o| o.group else "staff",
+        });
+    }
+
+    fn makeDir(ptr: *anyopaque, path: []const u8, mode: ?u12) Error!void {
+        const f = self(ptr);
+        try f.checkWritable(path);
+        if (f.find(path)) |existing| {
+            if (mode) |m| existing.mode = m;
+            return;
+        }
+        try f.put(.{ .path = path, .kind = .directory, .mode = mode orelse 0o755 });
+    }
+
+    fn setMode(ptr: *anyopaque, path: []const u8, mode: u12) Error!void {
+        const f = self(ptr);
+        try f.checkWritable(path);
+        const file = f.find(path) orelse return error.SystemError;
+        file.mode = mode;
+    }
+
+    fn symlink(ptr: *anyopaque, _: Allocator, target: []const u8, path: []const u8) Error!void {
+        const f = self(ptr);
+        try f.checkWritable(path);
+        try f.put(.{ .path = path, .kind = .symlink, .target = target, .mode = 0o755 });
+    }
+
+    fn delete(ptr: *anyopaque, path: []const u8, recursive: bool) Error!void {
+        const f = self(ptr);
+        try f.checkWritable(path);
+        var i: usize = 0;
+        while (i < f.files.items.len) {
+            const p = f.files.items[i].path;
+            const inside = recursive and std.mem.startsWith(u8, p, path) and p.len > path.len and p[path.len] == '/';
+            if (std.mem.eql(u8, p, path) or inside) _ = f.files.orderedRemove(i) else i += 1;
+        }
+    }
+
     fn lastError(_: *anyopaque) []const u8 {
         return "";
     }
@@ -310,14 +509,10 @@ test "expand home" {
 test "fake system" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    var fake: FakeSystem = .{
-        .arena = arena.allocator(),
-        .files = &.{
-            .{ .path = "/a", .content = "hello" },
-            .{ .path = "/l", .kind = .symlink, .target = "/a" },
-        },
-        .commands = &.{.{ .argv = "brew list git", .stdout = "git" }},
-    };
+    var fake: FakeSystem = try .init(arena.allocator(), &.{
+        .{ .path = "/a", .content = "hello" },
+        .{ .path = "/l", .kind = .symlink, .target = "/a" },
+    }, &.{.{ .argv = "brew list git", .stdout = "git" }});
     const s = fake.system();
     try testing.expectEqualStrings("hello", (try s.readFile(arena.allocator(), "/a")).?);
     try testing.expect(try s.readFile(arena.allocator(), "/missing") == null);
@@ -349,4 +544,50 @@ test "real system on this machine" {
     try testing.expect(try s.info("/nonexistent/zprov") == null);
     try testing.expectEqual(Kind.directory, (try s.info("/")).?.kind);
     try testing.expect((try s.owner(a, "/")) != null);
+}
+
+test "real system writes, links and deletes" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const base = buf[0..try tmp.dir.realPath(testing.io, &buf)];
+    var environ: std.process.Environ.Map = .init(a);
+    var real: RealSystem = .{ .io = testing.io, .environ = &environ, .gpa = a };
+    const s = real.system();
+    const p = struct {
+        fn join(al: Allocator, dir: []const u8, name: []const u8) ![]const u8 {
+            return std.fs.path.join(al, &.{ dir, name });
+        }
+    }.join;
+
+    const dir = try p(a, base, "x/y");
+    try s.makeDir(dir, 0o750);
+    try testing.expectEqual(Info{ .kind = .directory, .mode = 0o750 }, (try s.info(dir)).?);
+
+    const file = try p(a, dir, "f");
+    try s.writeFile(a, file, "one\n", 0o600);
+    try testing.expectEqualStrings("one\n", (try s.readFile(a, file)).?);
+    try testing.expectEqual(@as(u12, 0o600), (try s.info(file)).?.mode);
+    // Rewriting keeps the mode.
+    try s.writeFile(a, file, "two\n", null);
+    try testing.expectEqualStrings("two\n", (try s.readFile(a, file)).?);
+    try testing.expectEqual(@as(u12, 0o600), (try s.info(file)).?.mode);
+    try s.setMode(file, 0o640);
+    try testing.expectEqual(@as(u12, 0o640), (try s.info(file)).?.mode);
+
+    const link = try p(a, base, "link");
+    try s.symlink(a, file, link);
+    try testing.expectEqualStrings(file, (try s.readLink(a, link)).?);
+    try s.symlink(a, dir, link);
+    try testing.expectEqualStrings(dir, (try s.readLink(a, link)).?);
+
+    try s.delete(link, false);
+    try testing.expect(try s.info(link) == null);
+    try testing.expectError(error.SystemError, s.delete(try p(a, base, "x"), false));
+    try s.delete(try p(a, base, "x"), true);
+    try testing.expect(try s.info(dir) == null);
+    try s.delete(try p(a, base, "never-existed"), false);
 }
