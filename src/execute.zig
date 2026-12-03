@@ -56,6 +56,8 @@ pub const Executor = struct {
 
     /// Apply `a`, which `plan` found to need a change.
     pub fn apply(e: *Executor, a: config.Action) Error!void {
+        // Any step can install or remove packages (a `run` of a script too).
+        defer e.checker.forgetPackages();
         return switch (a.kind) {
             .file => |f| e.file(a, f),
             .edit => |ed| e.editFile(a, ed),
@@ -458,12 +460,10 @@ test "packages" {
         \\  - install: { macos.cask: firefox }
         \\  - uninstall: telnet
     , mac, &.{}, &.{
-        .{ .argv = "brew list --formula --versions git", .stdout = "git 1" },
-        .{ .argv = "brew list --formula --versions jq", .code = 1 },
+        .{ .argv = "brew list --formula -1", .stdout = "git\ntelnet\n" },
         .{ .argv = "brew install jq" },
-        .{ .argv = "brew list --cask --versions firefox", .code = 1 },
+        .{ .argv = "brew list --cask -1" },
         .{ .argv = "brew install --cask firefox" },
-        .{ .argv = "brew list --formula --versions telnet", .stdout = "telnet 1" },
         .{ .argv = "brew uninstall telnet" },
     });
     defer fx.deinit();
@@ -474,6 +474,12 @@ test "packages" {
         try testing.expect(!std.mem.startsWith(u8, cmd, "sudo"));
     }
     try testing.expectEqual(@as(usize, 3), installs);
+    // The formula list is read again after jq was installed.
+    var lists: usize = 0;
+    for (fx.ran()) |cmd| {
+        if (std.mem.eql(u8, cmd, "brew list --formula -1")) lists += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), lists);
 }
 
 test "apt uses sudo and a non-interactive frontend" {
@@ -482,8 +488,7 @@ test "apt uses sudo and a non-interactive frontend" {
         \\actions:
         \\  - install: [git, vim]
     , debian, &.{}, &.{
-        .{ .argv = "dpkg-query -W -f=${Status} git", .code = 1 },
-        .{ .argv = "dpkg-query -W -f=${Status} vim", .stdout = "install ok installed" },
+        .{ .argv = "dpkg-query -W -f=${Package} ${Architecture} ${Status}\n", .stdout = "vim amd64 install ok installed\n" },
         .{ .argv = "sudo -v" },
         .{ .argv = "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y git" },
     });
@@ -519,7 +524,7 @@ test "failed commands report their exit code and output" {
         \\    sudo: true
     , mac, &.{}, &.{
         .{ .argv = "make install", .code = 2, .stdout = "compiling\nerror: missing header\n" },
-        .{ .argv = "brew list --formula --versions jq", .code = 1 },
+        .{ .argv = "brew list --formula -1" },
     });
     defer fx.deinit();
     try testing.expectError(error.ApplyFailed, fx.executor.apply(fx.steps[0].action.*));
@@ -533,7 +538,7 @@ test "sudo can be disabled" {
     var fx = try Fixture.init(
         \\actions:
         \\  - install: git
-    , debian, &.{}, &.{.{ .argv = "dpkg-query -W -f=${Status} git", .code = 1 }});
+    , debian, &.{}, &.{.{ .argv = "dpkg-query -W -f=${Package} ${Architecture} ${Status}\n" }});
     defer fx.deinit();
     fx.executor.sudo_mode = .never;
     try testing.expectError(error.ApplyFailed, fx.executor.apply(fx.steps[0].action.*));

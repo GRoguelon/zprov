@@ -116,6 +116,14 @@ pub const Checker = struct {
     /// machine is compared, only templates are rendered.
     simulated: bool = false,
     failure: Failure = .{ .message = "" },
+    /// Installed packages per package manager, listed on first use and
+    /// kept until `forgetPackages`.
+    installed: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged(void)) = .empty,
+
+    /// Drop the cached package lists, after a step changed the machine.
+    pub fn forgetPackages(c: *Checker) void {
+        c.installed = .empty;
+    }
 
     pub fn check(c: *Checker, a: config.Action) Allocator.Error!Outcome {
         switch (try stepStatus(c.machine, a)) {
@@ -321,24 +329,71 @@ pub const Checker = struct {
         return .{ .change = .{ .summary = try std.fmt.allocPrint(c.arena, "{t} {s} ({s})", .{ direction, try std.mem.join(c.arena, ", ", todo.items), mgr }) } };
     }
 
+    /// Whether `name` is installed with `mgr`. The manager's whole list is
+    /// read once, so a failing package manager is an error rather than
+    /// "not installed" (which would make apply reinstall everything).
     pub fn isInstalled(c: *Checker, mgr: []const u8, name: []const u8, pos: config.Pos) Error!bool {
+        const set = c.installed.get(mgr) orelse blk: {
+            const listed = try c.listInstalled(mgr, pos);
+            try c.installed.put(c.arena, mgr, listed);
+            break :blk listed;
+        };
+        return set.contains(packageKey(mgr, name));
+    }
+
+    /// The name a package manager lists a package under: Homebrew lists
+    /// `owner/tap/name` as `name`.
+    fn packageKey(mgr: []const u8, name: []const u8) []const u8 {
+        if (std.mem.eql(u8, mgr, "brew") or std.mem.eql(u8, mgr, "cask"))
+            if (std.mem.findScalarLast(u8, name, '/')) |i| return name[i + 1 ..];
+        return name;
+    }
+
+    fn listInstalled(c: *Checker, mgr: []const u8, pos: config.Pos) Error!std.StringHashMapUnmanaged(void) {
         const eql = std.mem.eql;
         const argv: []const []const u8 = if (eql(u8, mgr, "brew"))
-            &.{ "brew", "list", "--formula", "--versions", name }
+            &.{ "brew", "list", "--formula", "-1" }
         else if (eql(u8, mgr, "cask"))
-            &.{ "brew", "list", "--cask", "--versions", name }
+            &.{ "brew", "list", "--cask", "-1" }
         else if (eql(u8, mgr, "apt"))
-            &.{ "dpkg-query", "-W", "-f=${Status}", name }
+            &.{ "dpkg-query", "-W", "-f=${Package} ${Architecture} ${Status}\n" }
         else if (eql(u8, mgr, "dnf"))
-            &.{ "rpm", "-q", "--quiet", name }
+            &.{ "rpm", "-qa", "--qf", "%{NAME}\n" }
         else if (eql(u8, mgr, "pacman"))
-            &.{ "pacman", "-Q", name }
+            &.{ "pacman", "-Qq" }
         else
             return c.fail(pos, "checking packages with {s} is not supported yet", .{mgr});
         const res = try c.sys.run(c.arena, argv, .{});
         if (res.code == 127) return c.fail(pos, "'{s}' is not available on this machine", .{argv[0]});
-        if (eql(u8, mgr, "apt")) return res.ok() and std.mem.find(u8, res.stdout, "install ok installed") != null;
-        return res.ok();
+        if (!res.ok()) {
+            const output = std.mem.trim(u8, if (res.stderr.len > 0) res.stderr else res.stdout, " \n");
+            const tail = std.mem.trim(u8, output[(std.mem.findScalarLast(u8, output, '\n') orelse 0)..], " \n");
+            const joined = try std.mem.join(c.arena, " ", argv);
+            if (res.code) |code|
+                return c.fail(pos, "cannot list installed packages: '{s}' exited with {d}{s}{s}", .{ joined, code, if (tail.len > 0) ": " else "", tail });
+            return c.fail(pos, "cannot list installed packages: '{s}' was killed by a signal", .{joined});
+        }
+        var set: std.StringHashMapUnmanaged(void) = .empty;
+        var lines = std.mem.tokenizeScalar(u8, res.stdout, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \r\t");
+            if (line.len == 0) continue;
+            if (eql(u8, mgr, "apt")) {
+                // `<name> <arch> <want> <error> <status>`: installed only
+                // when the status is `installed` (not `config-files`).
+                var fields = std.mem.tokenizeScalar(u8, line, ' ');
+                const pkg = fields.next() orelse continue;
+                const arch = fields.next() orelse continue;
+                var status: []const u8 = "";
+                while (fields.next()) |f| status = f;
+                if (!eql(u8, status, "installed")) continue;
+                try set.put(c.arena, pkg, {});
+                try set.put(c.arena, try std.fmt.allocPrint(c.arena, "{s}:{s}", .{ pkg, arch }), {});
+            } else {
+                try set.put(c.arena, line, {});
+            }
+        }
+        return set;
     }
 
     /// Working directory and environment of a `run` action, rendered.
@@ -703,13 +758,10 @@ test "install and uninstall" {
         \\  - install: { macos.cask: firefox, linux.apt: firefox-esr }
         \\  - install: curl
         \\  - uninstall: [telnet, nano]
+        \\  - install: [hashicorp/tap/terraform]
     , mac, &.{}, &.{
-        .{ .argv = "brew list --formula --versions git", .stdout = "git 2.47.0\n" },
-        .{ .argv = "brew list --formula --versions jq", .code = 1 },
-        .{ .argv = "brew list --cask --versions firefox", .code = 1 },
-        .{ .argv = "brew list --formula --versions curl", .stdout = "curl 8.0\n" },
-        .{ .argv = "brew list --formula --versions telnet", .stdout = "telnet 1\n" },
-        .{ .argv = "brew list --formula --versions nano", .code = 1 },
+        .{ .argv = "brew list --formula -1", .stdout = "curl\ngit\ntelnet\nterraform\n" },
+        .{ .argv = "brew list --cask -1", .stdout = "firefox-developer-edition\n" },
     });
     defer t.deinit();
     const o = t.outcomes;
@@ -717,19 +769,32 @@ test "install and uninstall" {
     try expectSummary(o[1], .change, "install firefox (cask)");
     try testing.expectEqual(Outcome.in_sync, o[2]);
     try expectSummary(o[3], .change, "uninstall telnet (brew)");
+    try testing.expectEqual(Outcome.in_sync, o[4]);
+    // Each list is read once for the whole plan.
+    try testing.expectEqual(@as(usize, 2), t.fake.ran.items.len);
+}
+
+test "a failing package manager is an error, not 'not installed'" {
+    var t = try checkOnFake(
+        \\actions:
+        \\  - install: { macos.cask: [slack, zed] }
+    , mac, &.{}, &.{
+        .{ .argv = "brew list --cask -1", .code = 1, .stderr = "Traceback\nError: Operation not permitted @ rb_sysopen\n" },
+    });
+    defer t.deinit();
+    try expectSummary(t.outcomes[0], .failed, "cannot list installed packages: 'brew list --cask -1' exited with 1: Error: Operation not permitted @ rb_sysopen");
 }
 
 test "install on linux package managers" {
     const debian: facts_mod.Facts = .{ .os = .linux, .arch = "x86_64", .distro = "debian", .pkg = "apt", .pkg_managers = &.{ "apt", "dnf" }, .service = "systemd" };
     var t = try checkOnFake(
         \\actions:
-        \\  - install: [git, vim]
+        \\  - install: [git, vim, "libc6:i386"]
         \\  - install: { linux.dnf: htop }
         \\  - install: { linux.pacman: fd }
     , debian, &.{}, &.{
-        .{ .argv = "dpkg-query -W -f=${Status} git", .stdout = "install ok installed" },
-        .{ .argv = "dpkg-query -W -f=${Status} vim", .stdout = "deinstall ok config-files" },
-        .{ .argv = "rpm -q --quiet htop" },
+        .{ .argv = "dpkg-query -W -f=${Package} ${Architecture} ${Status}\n", .stdout = "git amd64 install ok installed\nvim amd64 deinstall ok config-files\nlibc6 i386 install ok installed\n" },
+        .{ .argv = "rpm -qa --qf %{NAME}\n", .stdout = "htop\nbash\n" },
     });
     defer t.deinit();
     const o = t.outcomes;

@@ -433,6 +433,7 @@ pub const FakeSystem = struct {
         argv: []const u8,
         code: u8 = 0,
         stdout: []const u8 = "",
+        stderr: []const u8 = "",
     };
 
     pub fn init(arena: Allocator, files: []const File, commands: []const Command) Allocator.Error!FakeSystem {
@@ -501,7 +502,7 @@ pub const FakeSystem = struct {
         try f.ran.append(f.arena, joined);
         try f.inputs.append(f.arena, options.stdin);
         for (f.commands) |c| {
-            if (std.mem.eql(u8, c.argv, joined)) return .{ .code = c.code, .stdout = c.stdout, .stderr = "" };
+            if (std.mem.eql(u8, c.argv, joined)) return .{ .code = c.code, .stdout = c.stdout, .stderr = c.stderr };
         }
         return .{ .code = 127, .stdout = "", .stderr = "command not found" };
     }
