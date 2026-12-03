@@ -211,6 +211,7 @@ pub const Checker = struct {
             .file => {
                 const wanted = try c.wantedContent(f);
                 if (current) |cur| {
+                    if (cur.kind == .directory or cur.kind == .other) return c.refuse(f.path.pos, target_path, cur.kind);
                     if (cur.kind != .file) {
                         try parts.append(c.arena, try std.fmt.allocPrint(c.arena, "replace {t} with a file", .{cur.kind}));
                     } else if (wanted) |w| {
@@ -225,11 +226,12 @@ pub const Checker = struct {
                 }
             },
             .directory => if (current) |cur| if (cur.kind != .directory) {
-                try parts.append(c.arena, try std.fmt.allocPrint(c.arena, "replace {t} with a directory", .{cur.kind}));
+                return c.fail(f.path.pos, "'{s}' already exists as a {t}; delete it first", .{ target_path, cur.kind });
             },
             .link => {
                 const target = try system.expandHome(c.arena, try c.render(f.target.?), c.home);
                 if (current) |cur| {
+                    if (cur.kind == .directory or cur.kind == .other) return c.refuse(f.path.pos, target_path, cur.kind);
                     if (cur.kind != .symlink) {
                         try parts.append(c.arena, try std.fmt.allocPrint(c.arena, "replace {t} with a link to {s}", .{ cur.kind, target }));
                     } else {
@@ -422,6 +424,11 @@ pub const Checker = struct {
         return .{ .change = .{ .summary = try std.fmt.allocPrint(c.arena, "{s} {s} ({t})", .{ try std.mem.join(c.arena, " and ", todo.items), name, backend }) } };
     }
 
+    /// Directories (and sockets, devices…) are never replaced implicitly.
+    fn refuse(c: *Checker, pos: config.Pos, target_path: []const u8, kind: system.Kind) Error {
+        return c.fail(pos, "'{s}' is a {t}; zprov only replaces files and links", .{ target_path, kind });
+    }
+
     fn delete(c: *Checker, d: config.Delete) Error!Outcome {
         const target_path = try c.path(d.path);
         const cur = (try c.sys.info(target_path)) orelse return .in_sync;
@@ -587,7 +594,7 @@ test "file: source, directories and links" {
     try testing.expectEqual(Outcome.in_sync, o[2]);
     try expectSummary(o[3], .change, "link target /y → /x");
     try expectSummary(o[4], .create, "link to /x");
-    try expectSummary(o[5], .change, "replace file with a directory");
+    try expectSummary(o[5], .failed, "'/home/me/was-file' already exists as a file; delete it first");
 }
 
 test "file: failures" {
@@ -603,6 +610,26 @@ test "file: failures" {
     try testing.expectEqual(config.Pos{ .line = 3, .col = 13 }, t.outcomes[0].failed.pos.?);
     try expectSummary(t.outcomes[1], .failed, "'env.NOPE' is undefined");
     try testing.expectEqual(config.Pos{ .line = 4, .col = 21 }, t.outcomes[1].failed.pos.?);
+}
+
+test "directories are never replaced" {
+    var t = try checkOnFake(
+        \\actions:
+        \\  - file: ~/dir
+        \\    content: x
+        \\  - file: ~/dir
+        \\    type: link
+        \\    target: /x
+        \\  - file: ~/link
+        \\    content: x
+    , mac, &.{
+        .{ .path = "/home/me/dir", .kind = .directory },
+        .{ .path = "/home/me/link", .kind = .symlink, .target = "/y" },
+    }, &.{});
+    defer t.deinit();
+    try expectSummary(t.outcomes[0], .failed, "'/home/me/dir' is a directory; zprov only replaces files and links");
+    try expectSummary(t.outcomes[1], .failed, "'/home/me/dir' is a directory; zprov only replaces files and links");
+    try expectSummary(t.outcomes[2], .change, "replace symlink with a file");
 }
 
 test "delete" {
