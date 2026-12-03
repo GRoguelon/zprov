@@ -22,6 +22,7 @@ pub const checks = @import("checks.zig");
 pub const execute = @import("execute.zig");
 pub const apply = @import("apply.zig");
 pub const app = @import("app.zig");
+pub const style = @import("style.zig");
 
 test {
     std.testing.refAllDecls(@This());
