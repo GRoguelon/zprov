@@ -179,12 +179,12 @@ pub const Checker = struct {
     }
 
     /// A rendered path with `~` expanded.
-    fn path(c: *Checker, t: Text) Error![]const u8 {
+    pub fn path(c: *Checker, t: Text) Error![]const u8 {
         return system.expandHome(c.arena, try c.render(t), c.home);
     }
 
     /// The content a `file` action wants, or null when it manages none.
-    fn wantedContent(c: *Checker, f: config.File) Error!?[]const u8 {
+    pub fn wantedContent(c: *Checker, f: config.File) Error!?[]const u8 {
         if (f.content) |body| return if (f.template) try c.renderSource(body.value, body) else body.value;
         const src = f.source orelse return null;
         const src_path = try system.expandHome(c.arena, try c.render(src), c.home);
@@ -366,9 +366,9 @@ pub const Checker = struct {
         return std.meta.stringToEnum(ServiceBackend, name) orelse c.fail(pos, "services with {s} are not supported", .{name});
     }
 
-    const ServiceState = struct { running: bool, enabled: bool };
+    pub const ServiceState = struct { running: bool, enabled: bool };
 
-    fn serviceState(c: *Checker, backend: ServiceBackend, name: []const u8, scope: config.Service.Scope, pos: config.Pos) Error!ServiceState {
+    pub fn serviceState(c: *Checker, backend: ServiceBackend, name: []const u8, scope: config.Service.Scope, pos: config.Pos) Error!ServiceState {
         switch (backend) {
             .systemd => {
                 const user: []const []const u8 = if (scope == .user) &.{"--user"} else &.{};

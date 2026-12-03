@@ -18,6 +18,7 @@ pub const diff = @import("diff.zig");
 pub const edit = @import("edit.zig");
 pub const system = @import("system.zig");
 pub const checks = @import("checks.zig");
+pub const execute = @import("execute.zig");
 pub const app = @import("app.zig");
 
 test {
