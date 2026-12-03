@@ -4,6 +4,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const config = @import("config.zig");
+const yaml = @import("yaml.zig");
 const resolve = @import("resolve.zig");
 const facts_mod = @import("facts.zig");
 const suggest = @import("suggest.zig");
@@ -22,8 +23,67 @@ pub fn templates(arena: Allocator, cfg: config.Config, diag: *Diagnostic) Error!
     for (cfg.profiles) |p| {
         const r = try resolve.resolve(arena, cfg, &.{p.name.value}, diag);
         var c: Checker = .{ .arena = arena, .diag = diag, .vars = try names(arena, r.vars), .secrets = try names(arena, r.secrets) };
+        for (p.vars) |v| try c.yamlValue(v.value);
         for (p.actions) |a| try c.action(a);
+        try varCycles(arena, r.vars, diag);
     }
+}
+
+/// Report a var whose template uses itself, directly or through other
+/// vars. Expects the var templates to have been checked.
+fn varCycles(arena: Allocator, vars: []const config.Var, diag: *Diagnostic) Error!void {
+    // The vars each var's templates read.
+    const uses = try arena.alloc([]const []const u8, vars.len);
+    for (vars, uses) |v, *u| {
+        var refs: std.ArrayList([]const u8) = .empty;
+        var c: Checker = .{ .arena = arena, .diag = diag, .vars = &.{}, .secrets = &.{}, .refs = &refs };
+        try c.yamlValue(v.value);
+        u.* = refs.items;
+    }
+    const State = enum { todo, busy, done };
+    const state = try arena.alloc(State, vars.len);
+    @memset(state, .todo);
+    var path: std.ArrayList(usize) = .empty;
+    for (vars, 0..) |_, start| {
+        if (try visit(arena, vars, uses, state, &path, start)) |cycle| {
+            var chain: std.ArrayList(u8) = .empty;
+            for (cycle) |k| try chain.print(arena, "vars.{s} → ", .{vars[k].name});
+            try chain.print(arena, "vars.{s}", .{vars[cycle[0]].name});
+            const first = vars[cycle[0]];
+            diag.* = .{ .pos = first.pos, .message = try std.fmt.allocPrint(arena, "variable '{s}' uses itself ({s})", .{ first.name, chain.items }) };
+            return error.Invalid;
+        }
+    }
+}
+
+/// Depth-first search from `k`; returns the vars of a cycle, if any.
+fn visit(
+    arena: Allocator,
+    vars: []const config.Var,
+    uses: []const []const []const u8,
+    state: anytype,
+    path: *std.ArrayList(usize),
+    k: usize,
+) Allocator.Error!?[]const usize {
+    switch (state[k]) {
+        .done => return null,
+        .busy => {
+            const from = std.mem.findScalar(usize, path.items, k).?;
+            return path.items[from..];
+        },
+        .todo => {},
+    }
+    state[k] = .busy;
+    try path.append(arena, k);
+    for (uses[k]) |name| {
+        const next = for (vars, 0..) |v, j| {
+            if (std.mem.eql(u8, v.name, name)) break j;
+        } else continue;
+        if (try visit(arena, vars, uses, state, path, next)) |cycle| return cycle;
+    }
+    _ = path.pop();
+    state[k] = .done;
+    return null;
 }
 
 /// Check a template read from a `source:` file, used by `profile`.
@@ -53,6 +113,9 @@ const Checker = struct {
     diag: *Diagnostic,
     vars: []const []const u8,
     secrets: []const []const u8,
+    /// When set, collects the vars templates read instead of checking
+    /// names.
+    refs: ?*std.ArrayList([]const u8) = null,
 
     fn failAt(c: *Checker, t: Text, offset: usize, comptime fmt: []const u8, args: anytype) Error {
         const message = std.fmt.allocPrint(c.arena, fmt, args) catch |err| return err;
@@ -98,6 +161,16 @@ const Checker = struct {
         }
     }
 
+    /// Every string in a var's value (a scalar, list or mapping).
+    fn yamlValue(c: *Checker, node: yaml.Node) Error!void {
+        switch (node.value) {
+            .null => {},
+            .scalar => |s| try c.text(.{ .value = s.text, .pos = node.pos, .style = s.style, .indent = s.indent }),
+            .seq => |items| for (items) |item| try c.yamlValue(item),
+            .map => |entries| for (entries) |e| try c.yamlValue(e.value),
+        }
+    }
+
     fn command(c: *Checker, cmd: config.Command) Error!void {
         switch (cmd) {
             .shell => |t| try c.text(t),
@@ -115,9 +188,7 @@ const Checker = struct {
     }
 
     fn text(c: *Checker, t: Text) Error!void {
-        // Most strings hold no template syntax; skip parsing those.
-        if (std.mem.find(u8, t.value, "{{") == null and std.mem.find(u8, t.value, "{%") == null and
-            std.mem.find(u8, t.value, "{#") == null) return;
+        if (!template.hasSyntax(t.value)) return;
         var tdiag: template.Diagnostic = .{};
         const parsed = template.parse(c.arena, t.value, &tdiag) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -154,6 +225,10 @@ const Checker = struct {
                 .name => |root| {
                     try c.rootName(t, a.base.offset, root, locals);
                     if (isLocal(root, locals)) return;
+                    if (c.refs) |refs| {
+                        if (std.mem.eql(u8, root, "vars")) try refs.append(c.arena, a.name);
+                        return;
+                    }
                     const known: ?[]const []const u8 = if (std.mem.eql(u8, root, "vars"))
                         c.vars
                     else if (std.mem.eql(u8, root, "secrets"))
@@ -184,7 +259,7 @@ const Checker = struct {
     }
 
     fn rootName(c: *Checker, t: Text, offset: usize, n: []const u8, locals: []const []const u8) Error!void {
-        if (isLocal(n, locals)) return;
+        if (isLocal(n, locals) or c.refs != null) return;
         for (roots) |r| if (std.mem.eql(u8, r, n)) return;
         if (suggest.closest(n, &roots)) |s|
             return c.failAt(t, offset, "'{s}' is not defined (did you mean '{s}'?)", .{ n, s });
@@ -305,6 +380,41 @@ test "each profile is checked with its own vars" {
         \\profile: pro
         \\vars: { work_email: x }
     , 2, 19, "'vars.work_email' is not defined");
+}
+
+test "var templates are checked" {
+    try expectValid(
+        \\vars:
+        \\  user: "{{ facts.user }}"
+        \\  email: "{{ vars.user }}@example.com"
+        \\  dirs: ["{{ env.HOME }}/a", b]
+        \\  nested: { k: "{{ vars.email | upper }}" }
+        \\  work: "{{ facts.hostname == 'mbp-work' }}"
+    );
+    try expectInvalid(
+        \\vars:
+        \\  user: me
+        \\  email: "{{ vars.usr }}@example.com"
+    , 3, 19, "'vars.usr' is not defined (did you mean 'vars.user'?)");
+    try expectInvalid(
+        \\vars:
+        \\  dirs:
+        \\    - "{{ fact.home }}"
+    , 3, 11, "'fact' is not defined (did you mean 'facts'?)");
+}
+
+test "a var using itself is reported" {
+    try expectInvalid(
+        \\vars:
+        \\  a: "{{ vars.b }}"
+        \\  b: "x {% if vars.c %}{{ vars.a }}{% endif %}"
+        \\  c: true
+    , 2, 3, "variable 'a' uses itself (vars.a → vars.b → vars.a)");
+    try expectInvalid(
+        \\vars:
+        \\  ok: "{{ vars.self | default('') }}"
+        \\  self: "{{ vars.self }}!"
+    , 3, 3, "variable 'self' uses itself (vars.self → vars.self)");
 }
 
 test "source templates are checked with file positions" {
