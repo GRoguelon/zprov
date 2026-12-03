@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const cli = @import("cli.zig");
 const config = @import("config.zig");
 const resolve = @import("resolve.zig");
+const check = @import("check.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
 const platform = @import("platform.zig");
@@ -265,6 +266,13 @@ pub fn load(ctx: Context, opts: cli.Options) !?Loaded {
         error.OutOfMemory => return err,
     };
     resolve.check(ctx.arena, cfg, &diag) catch |err| switch (err) {
+        error.Invalid, error.Syntax => {
+            try report(ctx.stderr, found.path, found.source, diag);
+            return null;
+        },
+        error.OutOfMemory => return err,
+    };
+    check.templates(ctx.arena, cfg, &diag) catch |err| switch (err) {
         error.Invalid, error.Syntax => {
             try report(ctx.stderr, found.path, found.source, diag);
             return null;
