@@ -10,6 +10,7 @@ const check = @import("check.zig");
 const context = @import("context.zig");
 const template = @import("template.zig");
 const checks = @import("checks.zig");
+const system = @import("system.zig");
 const suggest = @import("suggest.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
@@ -41,6 +42,11 @@ pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .list => list(ctx, opts),
         .facts => facts(ctx, opts),
         .render => renderCommand(ctx, opts),
+        .plan => plan(ctx, opts),
+        .apply => if (opts.dry_run) plan(ctx, opts) else blk: {
+            try ctx.stderr.writeAll("zprov: 'apply' is not implemented yet; use 'plan' or 'apply --dry-run'\n");
+            break :blk .failed;
+        },
         else => unreachable,
     };
 }
@@ -191,6 +197,156 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Mach
         }
         try w.writeByte('\n');
     }
+}
+
+/// The steps `--only`, `--skip` and `--from` select. Unknown ids are
+/// reported and yield null.
+fn selectSteps(ctx: Context, opts: cli.Options, steps: []const resolve.Step) !?[]const bool {
+    const selected = try ctx.arena.alloc(bool, steps.len);
+    @memset(selected, opts.only.len == 0);
+    const ids = try ctx.arena.alloc([]const u8, steps.len);
+    for (steps, ids) |s, *o| o.* = s.id;
+    const lists = [_]struct { []const []const u8, bool }{ .{ opts.only, true }, .{ opts.skip, false } };
+    for (lists) |entry| for (entry[0]) |id| {
+        const i = for (ids, 0..) |known, k| {
+            if (std.mem.eql(u8, known, id)) break k;
+        } else {
+            try reportUnknownId(ctx, id, ids);
+            return null;
+        };
+        selected[i] = entry[1];
+    };
+    if (opts.from) |id| {
+        const start = for (ids, 0..) |known, k| {
+            if (std.mem.eql(u8, known, id)) break k;
+        } else {
+            try reportUnknownId(ctx, id, ids);
+            return null;
+        };
+        @memset(selected[0..start], false);
+    }
+    return selected;
+}
+
+fn reportUnknownId(ctx: Context, id: []const u8, ids: []const []const u8) !void {
+    if (suggest.closest(id, ids)) |s| {
+        try ctx.stderr.print("zprov: no action '{s}' in the selected profiles (did you mean '{s}'?)\n", .{ id, s });
+    } else try ctx.stderr.print("zprov: no action '{s}' in the selected profiles\n", .{id});
+}
+
+fn plan(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const loaded = (try load(ctx, opts)) orelse return .usage;
+    const f = (try machineFacts(ctx, opts)) orelse return .usage;
+    const selected = (try selectSteps(ctx, opts, loaded.resolved.steps)) orelse return .usage;
+    const scope = try ctx.arena.create(template.Scope);
+    scope.* = try context.rootScope(
+        ctx.arena,
+        loaded.resolved,
+        f,
+        try context.fromEnviron(ctx.arena, ctx.environ),
+        try context.placeholderSecrets(ctx.arena, loaded.resolved.secrets),
+    );
+    var real: system.RealSystem = .{ .io = ctx.io, .environ = ctx.environ, .gpa = ctx.arena };
+    var checker: checks.Checker = .{
+        .arena = ctx.arena,
+        .sys = real.system(),
+        .machine = .{ .arena = ctx.arena, .facts = f, .scope = scope },
+        .home = if (f.home.len > 0) f.home else "/",
+        .config_dir = if (std.mem.eql(u8, loaded.path, "<stdin>")) "." else std.fs.path.dirname(loaded.path) orelse ".",
+        .simulated = opts.platform != null,
+    };
+
+    const w = ctx.stdout;
+    try w.writeAll("zprov · profile ");
+    for (loaded.resolved.profiles, 0..) |p, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", p.name.value });
+    try w.writeAll(" · ");
+    try writePlatform(w, f);
+    if (opts.platform != null) try w.writeAll(" (simulated)");
+    try w.writeByte('\n');
+    if (loaded.resolved.secrets.len > 0)
+        try w.print("secrets  {d} not resolved (password managers are not supported yet; placeholders used)\n", .{loaded.resolved.secrets.len});
+    try w.writeByte('\n');
+
+    const outcomes = try ctx.arena.alloc(checks.Outcome, loaded.resolved.steps.len);
+    for (loaded.resolved.steps, outcomes, selected) |s, *o, sel| {
+        o.* = if (sel) try checker.check(s.action.*) else .{ .skipped = "not selected" };
+    }
+    const summary = try writeOutcomes(w, loaded.path, loaded.resolved.steps, outcomes, f, !opts.no_diff);
+    if (summary.failed > 0) return .failed;
+    return if (summary.changes + summary.unknown > 0) .changes else .ok;
+}
+
+pub const PlanSummary = struct {
+    changes: usize = 0,
+    /// Steps that will run or could not be checked (`?`).
+    unknown: usize = 0,
+    in_sync: usize = 0,
+    skipped: usize = 0,
+    failed: usize = 0,
+};
+
+/// One line per step with its outcome, diffs indented below, then a
+/// summary line.
+pub fn writeOutcomes(
+    w: *Io.Writer,
+    config_path: []const u8,
+    steps: []const resolve.Step,
+    outcomes: []const checks.Outcome,
+    f: facts_mod.Facts,
+    show_diff: bool,
+) Io.Writer.Error!PlanSummary {
+    var sum: PlanSummary = .{};
+    var id_width: usize = 0;
+    for (steps) |s| id_width = @max(id_width, s.id.len);
+    for (steps, outcomes, 1..) |s, o, n| {
+        const symbol = switch (o) {
+            .in_sync => "✓",
+            .create => "+",
+            .change => "~",
+            .unknown => "?",
+            .skipped => "○",
+            .failed => "✗",
+        };
+        try w.print("  {d:>3} {s} {s}", .{ n, symbol, s.id });
+        try w.splatByteAll(' ', id_width - s.id.len + 2);
+        try w.print("{s:<10}", .{@tagName(s.action.kind)});
+        try describe(w, s.action.*, f);
+        switch (o) {
+            .in_sync => {
+                try w.writeAll("  — up to date\n");
+                sum.in_sync += 1;
+            },
+            .create, .change => |ch| {
+                try w.print("  — {s}\n", .{ch.summary});
+                sum.changes += 1;
+                if (show_diff) if (ch.diff) |d| try writeDiff(w, d.text);
+            },
+            .unknown => |why| {
+                try w.print("  — {s}\n", .{why});
+                sum.unknown += 1;
+            },
+            .skipped => |why| {
+                try w.print("  — skipped: {s}\n", .{why});
+                sum.skipped += 1;
+            },
+            .failed => |fail| {
+                try w.writeAll("  — failed\n");
+                if (fail.pos) |pos| {
+                    try w.print("        {s}:{d}:{d}: {s}\n", .{ config_path, pos.line, pos.col, fail.message });
+                } else try w.print("        {s}\n", .{fail.message});
+                sum.failed += 1;
+            },
+        }
+    }
+    try w.print("\nPlan: {d} to change, {d} unknown, {d} up to date, {d} skipped", .{ sum.changes, sum.unknown, sum.in_sync, sum.skipped });
+    if (sum.failed > 0) try w.print(", {d} failed", .{sum.failed});
+    try w.writeByte('\n');
+    return sum;
+}
+
+fn writeDiff(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (lines.next()) |line| try w.print("        {s}\n", .{line});
 }
 
 fn renderCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
@@ -604,6 +760,46 @@ test "offset positions in source files" {
     try testing.expectEqual(config.Pos{ .line = 2, .col = 1 }, offsetPos("ab\ncd", 3));
     try testing.expectEqual(config.Pos{ .line = 3, .col = 2 }, offsetPos("a\n\nxy", 4));
     try testing.expectEqual(config.Pos{ .line = 1, .col = 4 }, offsetPos("abc", 99));
+}
+
+test "plan output" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: yaml.Diagnostic = .{};
+    const cfg = try config.parse(a,
+        \\actions:
+        \\  - install: git
+        \\  - file: /etc/x
+        \\  - run: echo hi
+        \\  - delete: /tmp/y
+        \\  - file: /etc/z
+    , &diag);
+    const r = try resolve.resolve(a, cfg, &.{}, &diag);
+    const outcomes = [_]checks.Outcome{
+        .in_sync,
+        .{ .change = .{ .summary = "update content +1 -1", .diff = .{ .text = "@@ -1 +1 @@\n-a\n+b\n", .added = 1, .removed = 1 } } },
+        .{ .unknown = "will run (no check defined)" },
+        .{ .skipped = "not selected" },
+        .{ .failed = .{ .pos = .{ .line = 6, .col = 11 }, .message = "boom" } },
+    };
+    var out: Io.Writer.Allocating = .init(a);
+    const sum = try writeOutcomes(&out.writer, "z.yaml", r.steps, &outcomes, .{ .os = .macos, .arch = "arm64" }, true);
+    try testing.expectEqualStrings(
+        \\    1 ✓ default#1  install   git  — up to date
+        \\    2 ~ default#2  file      /etc/x  — update content +1 -1
+        \\        @@ -1 +1 @@
+        \\        -a
+        \\        +b
+        \\    3 ? default#3  run       echo hi  — will run (no check defined)
+        \\    4 ○ default#4  delete    /tmp/y  — skipped: not selected
+        \\    5 ✗ default#5  file      /etc/z  — failed
+        \\        z.yaml:6:11: boom
+        \\
+        \\Plan: 1 to change, 1 unknown, 1 up to date, 1 skipped, 1 failed
+        \\
+    , out.written());
+    try testing.expectEqual(PlanSummary{ .changes = 1, .unknown = 1, .in_sync = 1, .skipped = 1, .failed = 1 }, sum);
 }
 
 test "write facts" {

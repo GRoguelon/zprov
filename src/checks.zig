@@ -103,6 +103,9 @@ pub const Checker = struct {
     home: []const u8,
     /// Directory that `source:` paths are relative to.
     config_dir: []const u8,
+    /// The facts describe another platform (`--platform`): nothing on this
+    /// machine is compared, only templates are rendered.
+    simulated: bool = false,
     failure: Failure = .{ .message = "" },
 
     pub fn check(c: *Checker, a: config.Action) Allocator.Error!Outcome {
@@ -111,11 +114,33 @@ pub const Checker = struct {
             .skipped => |why| return .{ .skipped = why },
             .unknown => |why| return .{ .failed = .{ .pos = a.when.?.pos, .message = why } },
         }
-        return c.checkKind(a) catch |err| switch (err) {
+        const outcome = if (c.simulated) c.simulate(a) else c.checkKind(a);
+        return outcome catch |err| switch (err) {
             error.CheckFailed => .{ .failed = c.failure },
             error.SystemError => .{ .failed = .{ .message = c.sys.lastError() } },
             error.OutOfMemory => error.OutOfMemory,
         };
+    }
+
+    /// Render what can be rendered without looking at the machine.
+    fn simulate(c: *Checker, a: config.Action) Error!Outcome {
+        switch (a.kind) {
+            .file => |f| {
+                _ = try c.path(f.path);
+                if (f.content != null and f.template) _ = try c.wantedContent(f);
+            },
+            .edit => |e| {
+                _ = try c.path(e.path);
+                _ = try c.editSpec(e);
+            },
+            .delete => |d| _ = try c.path(d.path),
+            .install, .uninstall => |p| for (p.choices[facts_mod.choose(p.choices, c.machine.facts).?].value.?) |t| {
+                _ = try c.render(t);
+            },
+            .run => |r| _ = try c.runOptions(r),
+            .service => {},
+        }
+        return .{ .unknown = "not checked (simulated platform)" };
     }
 
     fn checkKind(c: *Checker, a: config.Action) Error!Outcome {
