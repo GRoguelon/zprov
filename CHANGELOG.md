@@ -9,6 +9,8 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
 - Colored output: status marks, diffs, the plan summary, prompts and

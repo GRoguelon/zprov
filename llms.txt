@@ -3,7 +3,7 @@
 > zprov provisions a macOS or Linux machine from one YAML file
 > (`zprov.yaml`). It runs an ordered list of actions, checking each one first
 > and changing only what is out of sync. This file is the complete reference
-> for writing that YAML for zprov 0.1. Follow it exactly: zprov rejects
+> for writing that YAML for zprov 0.2. Follow it exactly: zprov rejects
 > unknown keys, and its YAML parser is a strict subset of YAML.
 
 ## How to work
@@ -270,7 +270,7 @@ mappings (`install`, `uninstall`, `service`, secrets) and with `--platform`.
 - `default`: only as a key in a per-platform mapping, as the fallback.
 - Specificity: distro (`linux.ubuntu`) > manager (`linux.apt`) > OS
   (`linux`) > `default`. Ties go to the first one written.
-- Windows and WSL are not supported in 0.1.0.
+- Windows and WSL are not supported yet.
 
 ## Variables
 
