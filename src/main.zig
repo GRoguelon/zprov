@@ -33,12 +33,16 @@ pub fn main(init: std.process.Init) !u8 {
         .help => try stdout.writeAll(cli.usage),
         .version => try stdout.print("zprov {s}\n", .{zprov.version}),
         .validate, .list, .facts, .render, .plan, .apply, .secrets => {
+            const no_color = init.environ_map.get("NO_COLOR");
+            const term = init.environ_map.get("TERM");
             const code = try zprov.app.run(.{
                 .arena = arena,
                 .io = init.io,
                 .environ = init.environ_map,
                 .stdout = stdout,
                 .stderr = stderr,
+                .out = .{ .color = zprov.style.enabled(opts.color, Io.File.stdout().isTty(init.io) catch false, no_color, term) },
+                .err = .{ .color = zprov.style.enabled(opts.color, Io.File.stderr().isTty(init.io) catch false, no_color, term) },
             }, opts);
             return @backingInt(code);
         },

@@ -18,6 +18,8 @@ const suggest = @import("suggest.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
 const platform = @import("platform.zig");
+const style = @import("style.zig");
+const Style = style.Style;
 
 /// Configuration files larger than this are rejected.
 const max_config_size = 16 * 1024 * 1024;
@@ -28,6 +30,10 @@ pub const Context = struct {
     environ: *const std.process.Environ.Map,
     stdout: *Io.Writer,
     stderr: *Io.Writer,
+    /// Colors for stdout and stderr, decided separately (one may be a
+    /// terminal and the other a file).
+    out: Style = .plain,
+    err: Style = .plain,
 };
 
 pub const Loaded = struct {
@@ -57,7 +63,8 @@ fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {
     if (!try checkSources(ctx, loaded)) return .usage;
     var actions: usize = 0;
     for (loaded.config.profiles) |p| actions += p.actions.len;
-    try ctx.stdout.print("✓ {s}: {d} profile{s}, {d} action{s}\n", .{
+    try ctx.stdout.print("{f} {s}: {d} profile{s}, {d} action{s}\n", .{
+        ctx.out.paint(.ok, "✓"),
         loaded.path,
         loaded.config.profiles.len,
         plural(loaded.config.profiles.len),
@@ -86,7 +93,7 @@ fn checkSources(ctx: Context, loaded: Loaded) !bool {
         const path = try sourcePath(ctx, loaded.path, src.value);
         const body = Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(max_config_size)) catch |err| {
             const message = try std.fmt.allocPrint(ctx.arena, "cannot read source '{s}': {t}", .{ path, err });
-            try report(ctx.stderr, loaded.path, loaded.source, .{ .pos = src.pos, .message = message });
+            try report(ctx.stderr, ctx.err, loaded.path, loaded.source, .{ .pos = src.pos, .message = message });
             return false;
         };
         if (!file.template) continue;
@@ -94,7 +101,7 @@ fn checkSources(ctx: Context, loaded: Loaded) !bool {
         check.sourceTemplate(ctx.arena, loaded.config, p.name.value, body, &diag) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                try report(ctx.stderr, path, body, diag);
+                try report(ctx.stderr, ctx.err, path, body, diag);
                 return false;
             },
         };
@@ -112,7 +119,7 @@ fn list(ctx: Context, opts: cli.Options) !cli.ExitCode {
         try context.fromEnviron(ctx.arena, ctx.environ),
         try context.placeholderSecrets(ctx.arena, loaded.resolved.secrets),
     );
-    try writePlan(ctx.stdout, loaded.config, loaded.resolved, .{ .arena = ctx.arena, .facts = f, .scope = &scope });
+    try writePlan(ctx.stdout, ctx.out, loaded.config, loaded.resolved, .{ .arena = ctx.arena, .facts = f, .scope = &scope });
     return .ok;
 }
 
@@ -148,19 +155,36 @@ fn writePlatform(w: *Io.Writer, f: facts_mod.Facts) Io.Writer.Error!void {
     if (f.pkg) |pkg| try w.print(", {s}", .{pkg});
 }
 
+/// `  12 ~ gitconfig   file      `: number, mark, id padded to `id_width`,
+/// and the action type.
+fn writeStepStart(w: *Io.Writer, st: Style, n: usize, mark: style.Painted, s: resolve.Step, id_width: usize) Io.Writer.Error!void {
+    try st.start(w, .dim);
+    try w.print("  {d:>3}", .{n});
+    try st.end(w);
+    try w.print(" {f} {s}", .{ mark, s.id });
+    try w.splatByteAll(' ', id_width - s.id.len + 2);
+    const kind = @tagName(s.action.kind);
+    try w.print("{f}", .{st.paint(.dim, kind)});
+    try w.splatByteAll(' ', 10 -| kind.len);
+}
+
 /// The profile list followed by the resolved steps, each marked with
 /// whether it applies to the machine described by `f`.
-pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Machine) (Io.Writer.Error || Allocator.Error)!void {
+pub fn writePlan(w: *Io.Writer, st: Style, cfg: config.Config, r: resolve.Resolved, m: Machine) (Io.Writer.Error || Allocator.Error)!void {
     const f = m.facts;
-    try w.writeAll("Profiles:\n");
+    try w.print("{f}\n", .{st.paint(.bold, "Profiles:")});
     for (cfg.profiles) |p| {
-        try w.print("  {s}", .{p.name.value});
+        try w.print("  {f}", .{st.paint(.bold, p.name.value)});
         if (p.extends.len > 0) {
             try w.writeAll(" (extends ");
             for (p.extends, 0..) |ext, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", ext.value });
             try w.writeByte(')');
         }
-        if (p.description) |desc| try w.print(" — {s}", .{desc.value});
+        if (p.description) |desc| {
+            try st.start(w, .dim);
+            try w.print(" — {s}", .{desc.value});
+            try st.end(w);
+        }
         try w.writeByte('\n');
     }
 
@@ -168,10 +192,13 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Mach
     for (r.steps) |s| {
         if (try stepStatus(m, s.action.*) == .applies) applying += 1;
     }
-    try w.writeAll("\nPlan for ");
+    try w.writeByte('\n');
+    try st.start(w, .bold);
+    try w.writeAll("Plan for ");
     for (r.profiles, 0..) |p, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", p.name.value });
     try w.writeAll(" on ");
     try writePlatform(w, f);
+    try st.end(w);
     try w.print(" ({d} step{s}, {d} appl{s}):\n", .{ r.steps.len, plural(r.steps.len), applying, if (applying == 1) "ies" else "y" });
 
     var id_width: usize = 0;
@@ -179,22 +206,26 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Mach
     for (r.steps, 1..) |s, n| {
         const status = try stepStatus(m, s.action.*);
         const mark = switch (status) {
-            .applies => "✓",
-            .skipped => "○",
-            .unknown, .pending => "?",
+            .applies => st.paint(.ok, "✓"),
+            .skipped => st.paint(.dim, "○"),
+            .unknown, .pending => st.paint(.unknown, "?"),
         };
-        try w.print("  {d:>3} {s} {s}", .{ n, mark, s.id });
-        try w.splatByteAll(' ', id_width - s.id.len + 2);
-        try w.print("{s:<10}", .{@tagName(s.action.kind)});
+        try writeStepStart(w, st, n, mark, s, id_width);
         try describe(w, s.action.*, f);
         if (s.action.platforms.len > 0) {
+            try st.start(w, .dim);
             try w.writeAll("  [");
             for (s.action.platforms, 0..) |sel, k| try w.print("{s}{f}", .{ if (k > 0) ", " else "", sel });
             try w.writeByte(']');
+            try st.end(w);
         }
         switch (status) {
             .applies => {},
-            .skipped, .unknown, .pending => |why| try w.print("  — {s}", .{why}),
+            .skipped, .unknown, .pending => |why| {
+                try st.start(w, .dim);
+                try w.print("  — {s}", .{why});
+                try st.end(w);
+            },
         }
         try w.writeByte('\n');
     }
@@ -286,16 +317,18 @@ fn planSteps(ctx: Context, opts: cli.Options) !?Planned {
     };
 
     const w = ctx.stdout;
-    try w.writeAll("zprov · profile ");
-    for (loaded.resolved.profiles, 0..) |p, k| try w.print("{s}{s}", .{ if (k > 0) ", " else "", p.name.value });
-    try w.writeAll(" · ");
+    const st = ctx.out;
+    try w.print("{f} {f} profile ", .{ st.paint(.bold, "zprov"), st.paint(.dim, "·") });
+    for (loaded.resolved.profiles, 0..) |p, k| try w.print("{s}{f}", .{ if (k > 0) ", " else "", st.paint(.bold, p.name.value) });
+    try w.print(" {f} ", .{st.paint(.dim, "·")});
     try writePlatform(w, f);
-    if (opts.platform != null) try w.writeAll(" (simulated)");
+    if (opts.platform != null) try w.print(" {f}", .{st.paint(.change, "(simulated)")});
     try w.writeByte('\n');
     if (loaded.resolved.secrets.len > 0) {
+        try w.print("{f}  ", .{st.paint(.dim, "secrets")});
         if (use_placeholders) {
-            try w.print("secrets  {d} replaced by placeholders ({s})\n", .{ loaded.resolved.secrets.len, if (opts.platform != null) "simulated platform" else "--secrets skip" });
-        } else try w.print("secrets  {d} fetched when first needed\n", .{loaded.resolved.secrets.len});
+            try w.print("{d} replaced by placeholders ({s})\n", .{ loaded.resolved.secrets.len, if (opts.platform != null) "simulated platform" else "--secrets skip" });
+        } else try w.print("{d} fetched when first needed\n", .{loaded.resolved.secrets.len});
     }
     try w.writeByte('\n');
 
@@ -304,7 +337,7 @@ fn planSteps(ctx: Context, opts: cli.Options) !?Planned {
     for (steps, outcomes, selected) |s, *o, sel| {
         o.* = if (sel) try checker.check(s.action.*) else .{ .skipped = "not selected" };
     }
-    const summary = try writeOutcomes(w, loaded.path, steps, outcomes, f, !opts.no_diff, resolver);
+    const summary = try writeOutcomes(w, st, loaded.path, steps, outcomes, f, !opts.no_diff, resolver);
     return .{ .loaded = loaded, .steps = steps, .outcomes = outcomes, .summary = summary, .checker = checker, .real = real, .resolver = resolver };
 }
 
@@ -322,7 +355,7 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
     }
     const p = (try planSteps(ctx, opts)) orelse return .usage;
     if (p.summary.failed > 0) {
-        try ctx.stdout.writeAll("\nSome checks failed; fix them before applying. Nothing was changed.\n");
+        try ctx.stdout.print("\n{f}\n", .{ctx.out.paint(.failed, "Some checks failed; fix them before applying. Nothing was changed.")});
         return .failed;
     }
 
@@ -351,6 +384,7 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
             .show_diff = !opts.no_diff,
             .config_path = p.loaded.path,
             .masker = p.resolver,
+            .style = ctx.out,
         },
     );
     return switch (sum.result) {
@@ -374,6 +408,7 @@ pub const PlanSummary = struct {
 /// summary line.
 pub fn writeOutcomes(
     w: *Io.Writer,
+    st: Style,
     config_path: []const u8,
     steps: []const resolve.Step,
     outcomes: []const checks.Outcome,
@@ -386,69 +421,87 @@ pub fn writeOutcomes(
     var id_width: usize = 0;
     for (steps) |s| id_width = @max(id_width, s.id.len);
     for (steps, outcomes, 1..) |s, o, n| {
-        const symbol = switch (o) {
-            .in_sync => "✓",
-            .create => "+",
-            .change => "~",
-            .unknown, .pending => "?",
-            .skipped => "○",
-            .failed => "✗",
-        };
-        try w.print("  {d:>3} {s} {s}", .{ n, symbol, s.id });
-        try w.splatByteAll(' ', id_width - s.id.len + 2);
-        try w.print("{s:<10}", .{@tagName(s.action.kind)});
+        try writeStepStart(w, st, n, outcomeMark(st, o), s, id_width);
         try describe(w, s.action.*, f);
+        try w.writeAll("  ");
         switch (o) {
             .in_sync => {
-                try w.writeAll("  — up to date\n");
+                try w.print("{f}\n", .{st.paint(.dim, "— up to date")});
                 sum.in_sync += 1;
             },
             .create, .change => |ch| {
-                try w.writeAll("  — ");
+                try w.writeAll("— ");
                 try masked(masker, w, ch.summary);
                 try w.writeByte('\n');
                 sum.changes += 1;
-                if (show_diff) if (ch.diff) |d| try writeDiff(w, d.text, masker);
+                if (show_diff) if (ch.diff) |d| try apply_mod.writeDiff(w, st, d.text, masker);
             },
             .unknown => |why| {
-                try w.writeAll("  — ");
+                try w.writeAll("— ");
                 try masked(masker, w, why);
                 try w.writeByte('\n');
                 sum.unknown += 1;
             },
             .pending => |p| {
-                try w.writeAll("  — ");
+                try w.writeAll("— ");
                 try masked(masker, w, p.message);
                 try w.writeByte('\n');
                 sum.unknown += 1;
             },
             .skipped => |why| {
-                try w.print("  — skipped: {s}\n", .{why});
+                try st.start(w, .dim);
+                try w.print("— skipped: {s}", .{why});
+                try st.end(w);
+                try w.writeByte('\n');
                 sum.skipped += 1;
             },
             .failed => |fail| {
-                try w.writeAll("  — failed\n");
-                try w.writeAll("        ");
+                try w.print("{f}\n        ", .{st.paint(.failed, "— failed")});
                 if (fail.pos) |pos| try w.print("{s}:{d}:{d}: ", .{ config_path, pos.line, pos.col });
+                try st.start(w, .removed);
                 try masked(masker, w, fail.message);
+                try st.end(w);
                 try w.writeByte('\n');
                 sum.failed += 1;
             },
         }
     }
-    try w.print("\nPlan: {d} to change, {d} unknown, {d} up to date, {d} skipped", .{ sum.changes, sum.unknown, sum.in_sync, sum.skipped });
-    if (sum.failed > 0) try w.print(", {d} failed", .{sum.failed});
-    try w.writeByte('\n');
+    try writePlanSummary(w, st, sum);
     return sum;
 }
 
-pub fn writeDiff(w: *Io.Writer, text: []const u8, masker: ?*const secrets_mod.Resolver) Io.Writer.Error!void {
-    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
-    while (lines.next()) |line| {
-        try w.writeAll("        ");
-        try secrets_mod.Resolver.writeMasked(masker, w, line);
-        try w.writeByte('\n');
+/// The status mark of an outcome, colored by what it means.
+pub fn outcomeMark(st: Style, o: checks.Outcome) style.Painted {
+    return switch (o) {
+        .in_sync => st.paint(.ok, "✓"),
+        .create => st.paint(.create, "+"),
+        .change => st.paint(.change, "~"),
+        .unknown, .pending => st.paint(.unknown, "?"),
+        .skipped => st.paint(.dim, "○"),
+        .failed => st.paint(.failed, "✗"),
+    };
+}
+
+/// `Plan: 3 to change, 1 unknown, …`; counts above zero take the color of
+/// their mark.
+fn writePlanSummary(w: *Io.Writer, st: Style, sum: PlanSummary) Io.Writer.Error!void {
+    try w.print("\n{f} ", .{st.paint(.bold, "Plan:")});
+    const parts = [_]struct { usize, []const u8, style.Role }{
+        .{ sum.changes, "to change", .change },
+        .{ sum.unknown, "unknown", .unknown },
+        .{ sum.in_sync, "up to date", .ok },
+        .{ sum.skipped, "skipped", .dim },
+        .{ sum.failed, "failed", .failed },
+    };
+    for (parts, 0..) |part, k| {
+        const count, const label, const role = part;
+        if (role == .failed and count == 0) continue;
+        if (k > 0) try w.writeAll(", ");
+        try st.start(w, if (count == 0) .dim else role);
+        try w.print("{d} {s}", .{ count, label });
+        try st.end(w);
     }
+    try w.writeByte('\n');
 }
 
 /// Fetch every secret of the selected profiles and report each one.
@@ -487,10 +540,10 @@ fn secretsCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
         } else try w.print("{s:<12}", .{"-"});
         try w.flush();
         if (resolver.get(s.name)) |value| {
-            try w.print("✓ {s}\n", .{if (opts.reveal) value else secrets_mod.mask_text});
+            try w.print("{f} {s}\n", .{ ctx.out.paint(.ok, "✓"), if (opts.reveal) value else secrets_mod.mask_text });
         } else |err| switch (err) {
             error.Unavailable => {
-                try w.print("✗ {s}\n", .{resolver.reason});
+                try w.print("{f} {f}\n", .{ ctx.out.paint(.failed, "✗"), ctx.out.paint(.removed, resolver.reason) });
                 failed += 1;
             },
             error.OutOfMemory => return err,
@@ -553,7 +606,7 @@ fn renderCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             const pos = if (file.content != null) body.locate(tdiag.offset) else offsetPos(body.value, tdiag.offset);
-            try report(ctx.stderr, body_path, body_source, .{ .pos = pos, .message = tdiag.message });
+            try report(ctx.stderr, ctx.err, body_path, body_source, .{ .pos = pos, .message = tdiag.message });
             return .failed;
         },
     };
@@ -671,21 +724,21 @@ pub fn load(ctx: Context, opts: cli.Options) !?Loaded {
     var diag: yaml.Diagnostic = .{};
     const cfg = config.parse(ctx.arena, found.source, &diag) catch |err| switch (err) {
         error.Syntax, error.Invalid => {
-            try report(ctx.stderr, found.path, found.source, diag);
+            try report(ctx.stderr, ctx.err, found.path, found.source, diag);
             return null;
         },
         error.OutOfMemory => return err,
     };
     resolve.check(ctx.arena, cfg, &diag) catch |err| switch (err) {
         error.Invalid, error.Syntax => {
-            try report(ctx.stderr, found.path, found.source, diag);
+            try report(ctx.stderr, ctx.err, found.path, found.source, diag);
             return null;
         },
         error.OutOfMemory => return err,
     };
     check.templates(ctx.arena, cfg, &diag) catch |err| switch (err) {
         error.Invalid, error.Syntax => {
-            try report(ctx.stderr, found.path, found.source, diag);
+            try report(ctx.stderr, ctx.err, found.path, found.source, diag);
             return null;
         },
         error.OutOfMemory => return err,
@@ -693,14 +746,14 @@ pub fn load(ctx: Context, opts: cli.Options) !?Loaded {
     const selected = if (opts.profiles.len > 0) opts.profiles else try envProfiles(ctx);
     var resolved = resolve.resolve(ctx.arena, cfg, selected, &diag) catch |err| switch (err) {
         error.Invalid, error.Syntax => {
-            try report(ctx.stderr, found.path, found.source, diag);
+            try report(ctx.stderr, ctx.err, found.path, found.source, diag);
             return null;
         },
         error.OutOfMemory => return err,
     };
     resolve.overrideVars(ctx.arena, &resolved, opts.vars, &diag) catch |err| switch (err) {
         error.Invalid, error.Syntax => {
-            try report(ctx.stderr, found.path, found.source, diag);
+            try report(ctx.stderr, ctx.err, found.path, found.source, diag);
             return null;
         },
         error.OutOfMemory => return err,
@@ -777,14 +830,21 @@ fn readFile(ctx: Context, path: []const u8, required: bool) !?Source {
 /// Print `path:line:col: message` followed by the source line and a caret.
 /// Diagnostics without a position (from the command line) print as
 /// `zprov: message`.
-pub fn report(w: *Io.Writer, path: []const u8, source: []const u8, diag: yaml.Diagnostic) Io.Writer.Error!void {
-    if (diag.pos.line == 0) return w.print("zprov: {s}\n", .{diag.message});
-    try w.print("{s}:{d}:{d}: {s}\n", .{ path, diag.pos.line, diag.pos.col, diag.message });
+pub fn report(w: *Io.Writer, st: Style, path: []const u8, source: []const u8, diag: yaml.Diagnostic) Io.Writer.Error!void {
+    if (diag.pos.line == 0) return w.print("{f} {s}\n", .{ st.paint(.failed, "zprov:"), diag.message });
+    try st.start(w, .bold);
+    try w.print("{s}:{d}:{d}:", .{ path, diag.pos.line, diag.pos.col });
+    try st.end(w);
+    try w.print(" {s}\n", .{diag.message});
     const text = sourceLine(source, diag.pos.line) orelse return;
-    try w.print("{d:>5} | {s}\n      | ", .{ diag.pos.line, text });
+    try st.start(w, .dim);
+    try w.print("{d:>5} |", .{diag.pos.line});
+    try st.end(w);
+    try w.print(" {s}\n", .{text});
+    try w.print("{f} ", .{st.paint(.dim, "      |")});
     // Reproduce tabs so the caret lines up whatever the tab width.
     for (text[0..@min(diag.pos.col - 1, text.len)]) |c| try w.writeByte(if (c == '\t') '\t' else ' ');
-    try w.writeAll("^\n");
+    try w.print("{f}\n", .{st.paint(.caret, "^")});
 }
 
 /// Line `n` (1-based) without its line ending or a leading BOM.
@@ -808,7 +868,7 @@ const testing = std.testing;
 fn expectReport(source: []const u8, diag: yaml.Diagnostic, expected: []const u8) !void {
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try report(&out.writer, "zprov.yaml", source, diag);
+    try report(&out.writer, .plain, "zprov.yaml", source, diag);
     try testing.expectEqualStrings(expected, out.written());
 }
 
@@ -941,7 +1001,7 @@ test "plan output" {
         .{ .failed = .{ .pos = .{ .line = 6, .col = 11 }, .message = "boom" } },
     };
     var out: Io.Writer.Allocating = .init(a);
-    const sum = try writeOutcomes(&out.writer, "z.yaml", r.steps, &outcomes, .{ .os = .macos, .arch = "arm64" }, true, null);
+    const sum = try writeOutcomes(&out.writer, .plain, "z.yaml", r.steps, &outcomes, .{ .os = .macos, .arch = "arm64" }, true, null);
     try testing.expectEqualStrings(
         \\    1 ✓ default#1  install   git  — up to date
         \\    2 ~ default#2  file      /etc/x  — update content +1 -1
@@ -957,6 +1017,39 @@ test "plan output" {
         \\
     , out.written());
     try testing.expectEqual(PlanSummary{ .changes = 1, .unknown = 1, .in_sync = 1, .skipped = 1, .failed = 1 }, sum);
+}
+
+test "plan output in color" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: yaml.Diagnostic = .{};
+    const cfg = try config.parse(a, "actions:\n  - file: /etc/x\n  - file: /etc/z\n", &diag);
+    const r = try resolve.resolve(a, cfg, &.{}, &diag);
+    const outcomes = [_]checks.Outcome{
+        .{ .change = .{ .summary = "update content +1 -1", .diff = .{ .text = "@@ -1 +1 @@\n-a\n+b\n", .added = 1, .removed = 1 } } },
+        .{ .failed = .{ .message = "boom" } },
+    };
+    var out: Io.Writer.Allocating = .init(a);
+    _ = try writeOutcomes(&out.writer, .colored, "z.yaml", r.steps, &outcomes, .{ .os = .macos, .arch = "arm64" }, true, null);
+    // Readable tags instead of escape codes.
+    var text: []const u8 = out.written();
+    const codes = [_][2][]const u8{
+        .{ "\x1b[0m", ">" },         .{ "\x1b[1;31m", "<FAIL " }, .{ "\x1b[31m", "<red " }, .{ "\x1b[32m", "<green " },
+        .{ "\x1b[33m", "<yellow " }, .{ "\x1b[36m", "<cyan " },   .{ "\x1b[2m", "<dim " },  .{ "\x1b[1m", "<bold " },
+    };
+    for (codes) |c| text = try std.mem.replaceOwned(u8, a, text, c[0], c[1]);
+    try testing.expectEqualStrings(
+        \\<dim     1> <yellow ~> default#1  <dim file>      /etc/x  — update content +1 -1
+        \\        <cyan @@ -1 +1 @@>
+        \\        <red -a>
+        \\        <green +b>
+        \\<dim     2> <FAIL ✗> default#2  <dim file>      /etc/z  <FAIL — failed>
+        \\        <red boom>
+        \\
+        \\<bold Plan:> <yellow 1 to change>, <dim 0 unknown>, <dim 0 up to date>, <dim 0 skipped>, <FAIL 1 failed>
+        \\
+    , text);
 }
 
 test "write facts" {
@@ -1007,5 +1100,5 @@ fn fuzzReport(_: void, smith: *testing.Smith) anyerror!void {
     };
     var out: Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
-    try report(&out.writer, "f", source, diag);
+    try report(&out.writer, .plain, "f", source, diag);
 }

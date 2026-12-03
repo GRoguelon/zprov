@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub const Command = enum { apply, plan, validate, list, facts, render, secrets, version, help };
+pub const Color = @import("style.zig").Mode;
 pub const SecretsMode = enum { resolve, skip };
 pub const SudoMode = enum { auto, never };
 
@@ -30,6 +31,7 @@ pub const Options = struct {
     file: ?[]const u8 = null,
     profiles: []const []const u8 = &.{},
     vars: []const Var = &.{},
+    color: Color = .auto,
 
     // apply / plan.
     dry_run: bool = false,
@@ -78,6 +80,7 @@ pub const usage =
     \\  -f, --file <path>         Configuration file (default ./zprov.yaml, - for stdin)
     \\  -p, --profile <name>      Profile to apply, repeatable (default: default)
     \\      --var <key=value>     Override a variable, repeatable
+    \\      --color <when>        auto | always | never (honours NO_COLOR)
     \\  -h, --help                Print this help
     \\
     \\apply / plan options:
@@ -105,6 +108,7 @@ const Opt = enum {
     file,
     profile,
     var_,
+    color,
     help,
     dry_run,
     yes,
@@ -132,6 +136,7 @@ const specs = [_]Spec{
     .{ .opt = .file, .long = "file", .short = 'f', .takes_value = true },
     .{ .opt = .profile, .long = "profile", .short = 'p', .takes_value = true },
     .{ .opt = .var_, .long = "var", .takes_value = true },
+    .{ .opt = .color, .long = "color", .takes_value = true },
     .{ .opt = .help, .long = "help", .short = 'h' },
     .{ .opt = .dry_run, .long = "dry-run", .short = 'n' },
     .{ .opt = .yes, .long = "yes", .short = 'y' },
@@ -166,7 +171,7 @@ fn findShort(c: u8) ?Spec {
 /// Whether `opt` may be given together with `cmd`.
 fn allowed(cmd: Command, opt: Opt) bool {
     return switch (opt) {
-        .file, .profile, .var_, .help => true,
+        .file, .profile, .var_, .color, .help => true,
         .dry_run => cmd == .apply or cmd == .plan,
         .yes, .interactive => cmd == .apply,
         .only, .skip, .from, .keep_going, .no_diff, .sudo => cmd == .apply or cmd == .plan,
@@ -282,6 +287,7 @@ const Parser = struct {
             .file => o.file = try p.nonEmpty(spec, value.?),
             .profile => try p.profiles.append(p.arena, try p.nonEmpty(spec, value.?)),
             .var_ => try p.vars.append(p.arena, try p.parseVar(value.?)),
+            .color => o.color = try p.parseEnum(Color, spec, value.?),
             .help => p.help = true,
             .dry_run => o.dry_run = true,
             .yes => o.yes = true,
@@ -431,8 +437,10 @@ test "stdin as file" {
 }
 
 test "enum options" {
-    var arena, const o = try expectParse(&.{ "plan", "--secrets=skip", "--sudo", "never" });
+    var arena, const o = try expectParse(&.{ "plan", "--secrets=skip", "--sudo", "never", "--color", "never" });
     defer arena.deinit();
+    try testing.expectEqual(Color.never, o.color);
+    try expectUsage(&.{ "facts", "--color=rainbow" }, "invalid value 'rainbow' for '--color' (expected auto, always, never)");
     try testing.expectEqual(SecretsMode.skip, o.secrets);
     try testing.expectEqual(SudoMode.never, o.sudo);
     try expectUsage(&.{ "plan", "--sudo=always" }, "invalid value 'always' for '--sudo' (expected auto, never)");
@@ -531,13 +539,14 @@ fn fuzzParse(_: void, smith: *testing.Smith) anyerror!void {
 /// fuzzer reaches the per-command validation rules.
 fn fuzzParseTokens(_: void, smith: *testing.Smith) anyerror!void {
     const vocab = [_][]const u8{
-        "apply",         "plan",       "validate",     "list",      "facts",     "render",
-        "secrets",       "version",    "help",         "-y",        "-i",        "-n",
-        "-h",            "-yf",        "-f",           "-p",        "-fconf",    "--json",
-        "--var",         "--platform", "--only",       "--skip",    "--from",    "--secrets",
-        "--sudo",        "--reveal",   "--keep-going", "--no-diff", "--dry-run", "--yes",
-        "--interactive", "--help",     "--file=",      "--",        "-",         "x",
-        "k=v",           "=v",         "json",         "skip",      "never",     "linux.apt",
+        "apply",     "plan",      "validate",      "list",       "facts",        "render",
+        "secrets",   "version",   "help",          "-y",         "-i",           "-n",
+        "-h",        "-yf",       "-f",            "-p",         "-fconf",       "--json",
+        "--var",     "--color",   "--color=never", "--platform", "--only",       "--skip",
+        "--from",    "--secrets", "--sudo",        "--reveal",   "--keep-going", "--no-diff",
+        "--dry-run", "--yes",     "--interactive", "--help",     "--file=",      "--",
+        "-",         "x",         "k=v",           "=v",         "json",         "skip",
+        "never",     "linux.apt",
     };
     var args: [12][]const u8 = undefined;
     var scratch: [12][8]u8 = undefined;

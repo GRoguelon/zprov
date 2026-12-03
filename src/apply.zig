@@ -2,6 +2,8 @@
 //! confirmation (once, per step with `-i`, or none with `-y`), then each
 //! changing step is checked again and applied in order.
 const std = @import("std");
+const style = @import("style.zig");
+const Style = style.Style;
 const Io = std.Io;
 const resolve = @import("resolve.zig");
 const checks = @import("checks.zig");
@@ -24,6 +26,7 @@ pub const Options = struct {
     config_path: []const u8 = "zprov.yaml",
     /// Hides fetched secret values in what is printed.
     masker: ?*const secrets.Resolver = null,
+    style: Style = .plain,
 };
 
 pub const Result = enum {
@@ -60,16 +63,21 @@ pub fn run(
     for (outcomes) |o| {
         if (o.isChange()) pending += 1;
     }
+    const st = options.style;
     if (pending == 0) {
-        try w.writeAll("Up to date.\n");
+        try w.print("{f}\n", .{st.paint(.ok, "Up to date.")});
         return .{ .result = .up_to_date };
     }
 
     var confirm = options.confirm;
     if (confirm == .once) {
-        try w.print("\nApply {d} change{s}? [y/N] ", .{ pending, if (pending == 1) "" else "s" });
+        try w.writeByte('\n');
+        try st.start(w, .prompt);
+        try w.print("Apply {d} change{s}?", .{ pending, if (pending == 1) "" else "s" });
+        try st.end(w);
+        try w.writeAll(" [y/N] ");
         if (!try yes(w, input)) {
-            try w.writeAll("Aborted; nothing was changed.\n");
+            try w.print("{f}\n", .{st.paint(.change, "Aborted; nothing was changed.")});
             return .{ .result = .aborted };
         }
         confirm = .never;
@@ -83,11 +91,16 @@ pub fn run(
         const now = try checker.check(s.action.*);
         switch (now) {
             .in_sync => {
-                try w.print("  {d:>3} ✓ {s}  already up to date\n", .{ n, s.id });
+                try stepLine(w, st, n, st.paint(.ok, "✓"), s.id);
+                try w.print("{f}\n", .{st.paint(.dim, "already up to date")});
                 continue;
             },
             .skipped => |why| {
-                try w.print("  {d:>3} ○ {s}  skipped: {s}\n", .{ n, s.id, why });
+                try stepLine(w, st, n, st.paint(.dim, "○"), s.id);
+                try st.start(w, .dim);
+                try w.print("skipped: {s}", .{why});
+                try st.end(w);
+                try w.writeByte('\n');
                 continue;
             },
             .failed, .pending => |f| {
@@ -100,24 +113,25 @@ pub fn run(
         }
 
         if (confirm == .each) {
-            const answer = try askStep(w, input, n, s.id, now, options.masker);
+            const answer = try askStep(w, st, input, n, s.id, now, options.masker);
             switch (answer) {
                 .yes => {},
                 .no => {
-                    try w.print("  {d:>3} ○ {s}  skipped by you\n", .{ n, s.id });
+                    try stepLine(w, st, n, st.paint(.dim, "○"), s.id);
+                    try w.print("{f}\n", .{st.paint(.dim, "skipped by you")});
                     sum.declined += 1;
                     continue;
                 },
                 .all => confirm = .never,
                 .quit => {
-                    try w.writeAll("Stopped; steps already applied stay applied.\n");
+                    try w.print("{f}\n", .{st.paint(.change, "Stopped; steps already applied stay applied.")});
                     sum.result = .aborted;
                     return sum;
                 },
             }
         }
 
-        try w.print("  {d:>3} … {s}  ", .{ n, s.id });
+        try stepLine(w, st, n, st.paint(.unknown, "…"), s.id);
         try secrets.Resolver.writeMasked(options.masker, w, summaryOf(now));
         try w.writeByte('\n');
         try w.flush();
@@ -130,10 +144,18 @@ pub fn run(
             },
             else => return err,
         };
-        try w.print("  {d:>3} ✓ {s}  done\n", .{ n, s.id });
+        try stepLine(w, st, n, st.paint(.ok, "✓"), s.id);
+        try w.print("{f}\n", .{st.paint(.ok, "done")});
         sum.applied += 1;
     }
-    try w.print("\nApplied {d}, failed {d}", .{ sum.applied, sum.failed });
+    try w.writeByte('\n');
+    try st.start(w, if (sum.applied > 0) .ok else .dim);
+    try w.print("Applied {d}", .{sum.applied});
+    try st.end(w);
+    try w.writeAll(", ");
+    try st.start(w, if (sum.failed > 0) .failed else .dim);
+    try w.print("failed {d}", .{sum.failed});
+    try st.end(w);
     if (sum.declined > 0) try w.print(", skipped by you {d}", .{sum.declined});
     try w.writeByte('\n');
     if (sum.failed > 0) sum.result = .failed;
@@ -148,11 +170,44 @@ fn summaryOf(o: checks.Outcome) []const u8 {
     };
 }
 
+/// `  12 ✓ id  ` before the step's status text.
+fn stepLine(w: *Io.Writer, st: Style, n: usize, mark: style.Painted, id: []const u8) Io.Writer.Error!void {
+    try st.start(w, .dim);
+    try w.print("  {d:>3}", .{n});
+    try st.end(w);
+    try w.print(" {f} {s}  ", .{ mark, id });
+}
+
 fn writeFailure(w: *Io.Writer, n: usize, id: []const u8, options: Options, f: checks.Failure) Io.Writer.Error!void {
-    try w.print("  {d:>3} ✗ {s}  failed\n        ", .{ n, id });
+    const st = options.style;
+    try stepLine(w, st, n, st.paint(.failed, "✗"), id);
+    try w.print("{f}\n        ", .{st.paint(.failed, "failed")});
     if (f.pos) |pos| try w.print("{s}:{d}:{d}: ", .{ options.config_path, pos.line, pos.col });
+    try st.start(w, .removed);
     try secrets.Resolver.writeMasked(options.masker, w, f.message);
+    try st.end(w);
     try w.writeByte('\n');
+}
+
+/// A unified diff, indented, with added, removed and hunk lines colored.
+/// Secret values are masked before coloring.
+pub fn writeDiff(w: *Io.Writer, st: Style, text: []const u8, masker: ?*const secrets.Resolver) Io.Writer.Error!void {
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
+    while (lines.next()) |line| {
+        try w.writeAll("        ");
+        const role: ?style.Role = if (std.mem.startsWith(u8, line, "@@"))
+            .hunk
+        else if (std.mem.startsWith(u8, line, "+"))
+            .added
+        else if (std.mem.startsWith(u8, line, "-"))
+            .removed
+        else
+            null;
+        if (role) |r| try st.start(w, r);
+        try secrets.Resolver.writeMasked(masker, w, line);
+        if (role != null) try st.end(w);
+        try w.writeByte('\n');
+    }
 }
 
 /// Read a line; true only for "y" or "yes". End of input means no.
@@ -173,11 +228,11 @@ fn readLine(input: ?*Io.Reader) !?[]const u8 {
 
 const Answer = enum { yes, no, all, quit };
 
-fn askStep(w: *Io.Writer, input: ?*Io.Reader, n: usize, id: []const u8, o: checks.Outcome, masker: ?*const secrets.Resolver) !Answer {
+fn askStep(w: *Io.Writer, st: Style, input: ?*Io.Reader, n: usize, id: []const u8, o: checks.Outcome, masker: ?*const secrets.Resolver) !Answer {
     while (true) {
-        try w.print("  {d:>3} ? {s}  ", .{ n, id });
+        try stepLine(w, st, n, st.paint(.unknown, "?"), id);
         try secrets.Resolver.writeMasked(masker, w, summaryOf(o));
-        try w.writeAll("\n      Apply this step? [y]es / [n]o / [a]ll remaining / [d]iff / [q]uit ");
+        try w.print("\n      {f} [y]es / [n]o / [a]ll remaining / [d]iff / [q]uit ", .{st.paint(.prompt, "Apply this step?")});
         try w.flush();
         const line = try readLine(input) orelse return .quit;
         if (line.len == 0) continue;
@@ -192,13 +247,8 @@ fn askStep(w: *Io.Writer, input: ?*Io.Reader, n: usize, id: []const u8, o: check
                     else => null,
                 };
                 if (d) |text| {
-                    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text.text, "\n"), '\n');
-                    while (lines.next()) |l| {
-                        try w.writeAll("        ");
-                        try secrets.Resolver.writeMasked(masker, w, l);
-                        try w.writeByte('\n');
-                    }
-                } else try w.writeAll("        (no diff for this step)\n");
+                    try writeDiff(w, st, text.text, masker);
+                } else try w.print("        {f}\n", .{st.paint(.dim, "(no diff for this step)")});
             },
             else => {},
         }
