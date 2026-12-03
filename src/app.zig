@@ -570,7 +570,7 @@ fn offsetPos(text: []const u8, offset: usize) config.Pos {
 
 fn facts(ctx: Context, opts: cli.Options) !cli.ExitCode {
     const f = try facts_mod.detectSystem(ctx.arena, ctx.io, ctx.environ);
-    if (opts.ui == .json) {
+    if (opts.json) {
         try ctx.stdout.print("{f}\n", .{std.json.fmt(f, .{ .whitespace = .indent_2 })});
     } else {
         try writeFacts(ctx.stdout, f);
