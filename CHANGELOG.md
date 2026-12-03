@@ -9,7 +9,7 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-03
 
 First release.
 
@@ -26,4 +26,7 @@ First release.
 - Secrets from 1Password, Bitwarden, the macOS Keychain, libsecret or a
   command, fetched only when a step needs them and masked in all output.
 - File diffs in the plan, `--only`/`--skip`/`--from`, `--keep-going`,
-  `--platform` to preview another platform.
+  `--platform` to preview another platform, `--var` to override variables.
+- `facts --json`.
+- An example configuration (`examples/zprov.yaml`) and a configuration guide
+  for LLMs (`llms.txt`).
