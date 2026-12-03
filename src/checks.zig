@@ -457,9 +457,12 @@ pub const Checker = struct {
 
     fn editFile(c: *Checker, e: config.Edit) Error!Outcome {
         const target_path = try c.path(e.path);
-        const existing = (try c.sys.readFile(c.arena, target_path)) orelse
-            return c.fail(e.path.pos, "'{s}' does not exist", .{target_path});
         const spec = try c.editSpec(e);
+        // An earlier step may create the file (`file` then `edit`); apply
+        // checks again right before this step and fails if it is still
+        // missing.
+        const existing = (try c.sys.readFile(c.arena, target_path)) orelse
+            return .{ .unknown = try std.fmt.allocPrint(c.arena, "'{s}' does not exist yet; an earlier step must create it", .{target_path}) };
         const updated = try edit.apply(c.arena, existing, spec);
         if (std.mem.eql(u8, existing, updated)) return .in_sync;
         const d = try diff.unified(c.arena, existing, updated, 3);
@@ -690,7 +693,7 @@ test "edit" {
     const o = t.outcomes;
     try expectSummary(o[0], .change, "update content +1 -1");
     try testing.expectEqual(Outcome.in_sync, o[1]);
-    try expectSummary(o[2], .failed, "'/etc/missing' does not exist");
+    try expectSummary(o[2], .unknown, "'/etc/missing' does not exist yet; an earlier step must create it");
 }
 
 test "install and uninstall" {

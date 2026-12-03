@@ -374,3 +374,28 @@ test "steps fixed by earlier steps are not applied twice" {
     try testing.expectEqual(@as(usize, 1), sum.applied);
     try testing.expect(std.mem.find(u8, fx.out.written(), "2 ✓ default#2  already up to date") != null);
 }
+
+test "an edit of a file created by an earlier step" {
+    const src =
+        \\actions:
+        \\  - file: /home/me/rc
+        \\  - edit: /home/me/rc
+        \\    lines: ["x"]
+    ;
+    var fx: Fixture = undefined;
+    try fx.init(src, home, &.{});
+    defer fx.deinit();
+    try testing.expect(fx.outcomes[1] == .unknown);
+    const sum = try fx.apply(null, .{ .confirm = .never });
+    try testing.expectEqual(Summary{ .result = .applied, .applied = 2 }, sum);
+    try testing.expectEqualStrings("x\n", fx.fake.find("/home/me/rc").?.content);
+}
+
+test "an edit of a file nothing creates fails during apply" {
+    var fx: Fixture = undefined;
+    try fx.init("actions:\n  - edit: /home/me/missing\n    lines: [\"x\"]\n", home, &.{});
+    defer fx.deinit();
+    const sum = try fx.apply(null, .{ .confirm = .never });
+    try testing.expectEqual(Summary{ .result = .failed, .failed = 1 }, sum);
+    try testing.expect(std.mem.find(u8, fx.out.written(), "'/home/me/missing' does not exist") != null);
+}
