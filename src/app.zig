@@ -9,6 +9,7 @@ const resolve = @import("resolve.zig");
 const check = @import("check.zig");
 const context = @import("context.zig");
 const template = @import("template.zig");
+const suggest = @import("suggest.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
 const platform = @import("platform.zig");
@@ -38,6 +39,7 @@ pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .validate => validate(ctx, opts),
         .list => list(ctx, opts),
         .facts => facts(ctx, opts),
+        .render => renderCommand(ctx, opts),
         else => unreachable,
     };
 }
@@ -192,6 +194,79 @@ pub fn writePlan(w: *Io.Writer, cfg: config.Config, r: resolve.Resolved, m: Mach
         }
         try w.writeByte('\n');
     }
+}
+
+fn renderCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const loaded = (try load(ctx, opts)) orelse return .usage;
+    const id = opts.render_id.?;
+    const step = for (loaded.resolved.steps) |s| {
+        if (std.mem.eql(u8, s.id, id)) break s;
+    } else {
+        const ids = try ctx.arena.alloc([]const u8, loaded.resolved.steps.len);
+        for (loaded.resolved.steps, ids) |s, *o| o.* = s.id;
+        if (suggest.closest(id, ids)) |s| {
+            try ctx.stderr.print("zprov: no action '{s}' in the selected profiles (did you mean '{s}'?)\n", .{ id, s });
+        } else try ctx.stderr.print("zprov: no action '{s}' in the selected profiles\n", .{id});
+        return .usage;
+    };
+    const file = switch (step.action.kind) {
+        .file => |f| f,
+        else => |kind| {
+            try ctx.stderr.print("zprov: action '{s}' has type '{t}'; render only works on file actions\n", .{ id, kind });
+            return .usage;
+        },
+    };
+
+    // The body: inline content, or a source file relative to the config.
+    var body_path = loaded.path;
+    var body_source = loaded.source;
+    const body: config.Text = if (file.content) |c| c else if (file.source) |src| blk: {
+        const dir = std.fs.path.dirname(loaded.path) orelse ".";
+        const path = if (std.fs.path.isAbsolute(src.value) or std.mem.eql(u8, loaded.path, "<stdin>"))
+            src.value
+        else
+            try std.fs.path.join(ctx.arena, &.{ dir, src.value });
+        const found = (try readFile(ctx, path, true)) orelse return .failed;
+        body_path = found.path;
+        body_source = found.source;
+        break :blk .{ .value = found.source, .pos = .{ .line = 1, .col = 1 }, .style = .literal, .indent = 0 };
+    } else {
+        try ctx.stderr.print("zprov: '{s}' has no content to render\n", .{id});
+        return .usage;
+    };
+    if (!file.template) {
+        try ctx.stdout.writeAll(body.value);
+        return .ok;
+    }
+
+    const f = (try machineFacts(ctx, opts)) orelse return .usage;
+    const scope = try context.rootScope(
+        ctx.arena,
+        loaded.resolved,
+        f,
+        try context.fromEnviron(ctx.arena, ctx.environ),
+        try context.placeholderSecrets(ctx.arena, loaded.resolved.secrets),
+    );
+    var tdiag: template.Diagnostic = .{};
+    const ev: template.Evaluator = .{ .arena = ctx.arena, .diag = &tdiag };
+    const out = if (template.parse(ctx.arena, body.value, &tdiag)) |t| template.render(ev, t, &scope) else |err| err;
+    const text = out catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            const pos = if (file.content != null) body.locate(tdiag.offset) else offsetPos(body.value, tdiag.offset);
+            try report(ctx.stderr, body_path, body_source, .{ .pos = pos, .message = tdiag.message });
+            return .failed;
+        },
+    };
+    try ctx.stdout.writeAll(text);
+    return .ok;
+}
+
+/// Line and column (1-based) of byte `offset` in `text`.
+fn offsetPos(text: []const u8, offset: usize) config.Pos {
+    const before = text[0..@min(offset, text.len)];
+    const line_start = if (std.mem.findScalarLast(u8, before, '\n')) |i| i + 1 else 0;
+    return .{ .line = std.mem.countScalar(u8, before, '\n') + 1, .col = before.len - line_start + 1 };
 }
 
 fn facts(ctx: Context, opts: cli.Options) !cli.ExitCode {
@@ -528,6 +603,14 @@ test "step status evaluates when:" {
     try testing.expectEqualStrings("when: 'env.MISSING' is undefined", (try stepStatus(m, steps[2].action.*)).unknown);
     // Platform filters come first.
     try testing.expectEqualStrings("not for this platform", (try stepStatus(m, steps[3].action.*)).skipped);
+}
+
+test "offset positions in source files" {
+    try testing.expectEqual(config.Pos{ .line = 1, .col = 1 }, offsetPos("abc", 0));
+    try testing.expectEqual(config.Pos{ .line = 1, .col = 3 }, offsetPos("abc", 2));
+    try testing.expectEqual(config.Pos{ .line = 2, .col = 1 }, offsetPos("ab\ncd", 3));
+    try testing.expectEqual(config.Pos{ .line = 3, .col = 2 }, offsetPos("a\n\nxy", 4));
+    try testing.expectEqual(config.Pos{ .line = 1, .col = 4 }, offsetPos("abc", 99));
 }
 
 test "write facts" {
