@@ -46,6 +46,7 @@ pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
 
 fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {
     const loaded = (try load(ctx, opts)) orelse return .usage;
+    if (!try checkSources(ctx, loaded)) return .usage;
     var actions: usize = 0;
     for (loaded.config.profiles) |p| actions += p.actions.len;
     try ctx.stdout.print("✓ {s}: {d} profile{s}, {d} action{s}\n", .{
@@ -56,6 +57,41 @@ fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {
         plural(actions),
     });
     return .ok;
+}
+
+/// Path of a `source:` file: relative paths are relative to the
+/// configuration file's directory (or the current one for stdin).
+fn sourcePath(ctx: Context, config_path: []const u8, src: []const u8) Allocator.Error![]const u8 {
+    if (std.fs.path.isAbsolute(src) or std.mem.eql(u8, config_path, "<stdin>")) return src;
+    return std.fs.path.join(ctx.arena, &.{ std.fs.path.dirname(config_path) orelse ".", src });
+}
+
+/// Every `source:` file must be readable; templated ones are checked like
+/// inline templates. Problems are reported; returns false if any.
+fn checkSources(ctx: Context, loaded: Loaded) !bool {
+    for (loaded.config.profiles) |p| for (p.actions) |a| {
+        const file = switch (a.kind) {
+            .file => |f| f,
+            else => continue,
+        };
+        const src = file.source orelse continue;
+        const path = try sourcePath(ctx, loaded.path, src.value);
+        const body = Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(max_config_size)) catch |err| {
+            const message = try std.fmt.allocPrint(ctx.arena, "cannot read source '{s}': {t}", .{ path, err });
+            try report(ctx.stderr, loaded.path, loaded.source, .{ .pos = src.pos, .message = message });
+            return false;
+        };
+        if (!file.template) continue;
+        var diag: yaml.Diagnostic = .{};
+        check.sourceTemplate(ctx.arena, loaded.config, p.name.value, body, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                try report(ctx.stderr, path, body, diag);
+                return false;
+            },
+        };
+    };
+    return true;
 }
 
 fn list(ctx: Context, opts: cli.Options) !cli.ExitCode {
@@ -221,11 +257,7 @@ fn renderCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
     var body_path = loaded.path;
     var body_source = loaded.source;
     const body: config.Text = if (file.content) |c| c else if (file.source) |src| blk: {
-        const dir = std.fs.path.dirname(loaded.path) orelse ".";
-        const path = if (std.fs.path.isAbsolute(src.value) or std.mem.eql(u8, loaded.path, "<stdin>"))
-            src.value
-        else
-            try std.fs.path.join(ctx.arena, &.{ dir, src.value });
+        const path = try sourcePath(ctx, loaded.path, src.value);
         const found = (try readFile(ctx, path, true)) orelse return .failed;
         body_path = found.path;
         body_source = found.source;

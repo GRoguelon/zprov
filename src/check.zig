@@ -26,6 +26,15 @@ pub fn templates(arena: Allocator, cfg: config.Config, diag: *Diagnostic) Error!
     }
 }
 
+/// Check a template read from a `source:` file, used by `profile`.
+/// Positions in `diag` are relative to that file.
+pub fn sourceTemplate(arena: Allocator, cfg: config.Config, profile: []const u8, body: []const u8, diag: *Diagnostic) Error!void {
+    const r = try resolve.resolve(arena, cfg, &.{profile}, diag);
+    var c: Checker = .{ .arena = arena, .diag = diag, .vars = try names(arena, r.vars), .secrets = try names(arena, r.secrets) };
+    // A literal block whose first line is line 1, column 1 of the file.
+    try c.text(.{ .value = body, .pos = .{ .line = 0, .col = 1 }, .style = .literal, .indent = 0 });
+}
+
 fn names(arena: Allocator, items: anytype) Allocator.Error![]const []const u8 {
     const out = try arena.alloc([]const u8, items.len);
     for (items, out) |item, *o| o.* = item.name;
@@ -296,6 +305,18 @@ test "each profile is checked with its own vars" {
         \\profile: pro
         \\vars: { work_email: x }
     , 2, 19, "'vars.work_email' is not defined");
+}
+
+test "source templates are checked with file positions" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diagnostic = .{};
+    const cfg = try config.parse(a, "vars: { email: e }\n", &diag);
+    try sourceTemplate(a, cfg, "default", "ok {{ vars.email }}\n", &diag);
+    try testing.expectError(error.Invalid, sourceTemplate(a, cfg, "default", "line\n  {{ vars.emial }}\n", &diag));
+    try testing.expectEqual(config.Pos{ .line = 2, .col = 11 }, diag.pos);
+    try testing.expectEqualStrings("'vars.emial' is not defined (did you mean 'vars.email'?)", diag.message);
 }
 
 test "fuzz: checking generated configs never crashes" {
