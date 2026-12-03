@@ -14,6 +14,10 @@ A release is published from the section whose heading matches the pushed tag
 - Colored output: status marks, diffs, the plan summary, prompts and
   configuration errors. `--color auto|always|never`; `auto` colors only a
   terminal and honours `NO_COLOR` and `TERM=dumb`.
+- A live status line while `apply` runs a step on a terminal: a spinner,
+  and the last line the step's command printed (masked like the rest).
+  Prompts from other programs, such as sudo's within `brew install`, stay
+  visible. Piped output is unchanged.
 
 ## [0.1.1] - 2026-12-03
 
