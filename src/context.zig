@@ -7,6 +7,8 @@ const config = @import("config.zig");
 const facts_mod = @import("facts.zig");
 const resolve = @import("resolve.zig");
 const template = @import("template.zig");
+const secrets_mod = @import("secrets.zig");
+const system = @import("system.zig");
 const Value = template.Value;
 
 /// Convert a YAML value. Plain `true`/`false` become booleans and plain
@@ -87,6 +89,31 @@ pub fn placeholderSecrets(arena: Allocator, secrets: []const config.Secret) Allo
     return .{ .map = out };
 }
 
+/// `secrets.*` fetched through `resolver` when a template reads them.
+pub fn lazySecrets(arena: Allocator, resolver: *secrets_mod.Resolver) Allocator.Error!Value {
+    const Hooks = struct {
+        fn get(ctx: *anyopaque, name: []const u8) Value.Lazy.LazyError!?Value {
+            const r: *secrets_mod.Resolver = @ptrCast(@alignCast(ctx));
+            if (!r.exists(name)) return null;
+            return .{ .string = r.get(name) catch |err| switch (err) {
+                error.Unavailable => return error.Unavailable,
+                error.OutOfMemory => return error.OutOfMemory,
+            } };
+        }
+        fn has(ctx: *anyopaque, name: []const u8) bool {
+            const r: *secrets_mod.Resolver = @ptrCast(@alignCast(ctx));
+            return r.exists(name);
+        }
+        fn reason(ctx: *anyopaque) []const u8 {
+            const r: *secrets_mod.Resolver = @ptrCast(@alignCast(ctx));
+            return r.reason;
+        }
+    };
+    const lazy = try arena.create(Value.Lazy);
+    lazy.* = .{ .ctx = resolver, .getFn = Hooks.get, .hasFn = Hooks.has, .reasonFn = Hooks.reason };
+    return .{ .lazy = lazy };
+}
+
 /// The root scope for a resolved plan on a machine.
 pub fn rootScope(
     arena: Allocator,
@@ -149,6 +176,25 @@ test "facts as template values" {
     try testing.expectEqual(Value.null, v.get("pkg").?);
     try testing.expectEqualStrings("dnf", v.get("pkg_managers").?.list[1].string);
     try testing.expectEqualStrings("", v.get("distro").?.string);
+}
+
+test "secrets are fetched when a template reads them" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: yaml.Diagnostic = .{};
+    const cfg = try config.parse(a,
+        \\secrets:
+        \\  token: { command: get-token }
+        \\  unused: { command: never-run }
+    , &diag);
+    var fake: system.FakeSystem = try .init(a, &.{}, &.{.{ .argv = "/bin/sh -c get-token", .stdout = "t0k\n" }});
+    var resolver: secrets_mod.Resolver = .{ .arena = a, .sys = fake.system(), .facts = .{ .os = .macos, .arch = "arm64" }, .secrets = cfg.profiles[0].secrets };
+    const scope: template.Scope = .{ .names = &.{.{ .name = "secrets", .value = try lazySecrets(a, &resolver) }} };
+    var tdiag: template.Diagnostic = .{};
+    const t = try template.parse(a, "Bearer {{ secrets.token }}", &tdiag);
+    try testing.expectEqualStrings("Bearer t0k", try template.render(.{ .arena = a, .diag = &tdiag }, t, &scope));
+    try testing.expectEqual(@as(usize, 1), fake.ran.items.len);
 }
 
 test "root scope renders a template" {

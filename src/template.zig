@@ -17,10 +17,24 @@ pub const Value = union(enum) {
     string: []const u8,
     list: []const Value,
     map: []const Field,
+    /// A mapping whose entries are computed when read (used for secrets,
+    /// fetched only when a template needs them).
+    lazy: *const Lazy,
 
     pub const Field = struct {
         name: []const u8,
         value: Value,
+    };
+
+    pub const Lazy = struct {
+        ctx: *anyopaque,
+        /// The entry `name`, or null when there is none.
+        getFn: *const fn (ctx: *anyopaque, name: []const u8) LazyError!?Value,
+        hasFn: *const fn (ctx: *anyopaque, name: []const u8) bool,
+        /// Why the last `getFn` returned `error.Unavailable`.
+        reasonFn: *const fn (ctx: *anyopaque) []const u8,
+
+        pub const LazyError = error{Unavailable} || Allocator.Error;
     };
 
     pub fn get(v: Value, name: []const u8) ?Value {
@@ -36,7 +50,7 @@ pub const Value = union(enum) {
             .int => "number",
             .string => "string",
             .list => "list",
-            .map => "mapping",
+            .map, .lazy => "mapping",
         };
     }
 
@@ -50,6 +64,7 @@ pub const Value = union(enum) {
             .string => |s| s.len > 0,
             .list => |l| l.len > 0,
             .map => |m| m.len > 0,
+            .lazy => true,
         };
     }
 
@@ -67,6 +82,7 @@ pub const Value = union(enum) {
                 const other = b.get(f.name) orelse break false;
                 if (!f.value.eql(other)) break false;
             } else true,
+            .lazy => |x| x == b.lazy,
         };
     }
 };
@@ -84,6 +100,8 @@ pub const Error = error{
     Undefined,
     /// A type or value error while evaluating.
     Invalid,
+    /// A lazily computed value (a secret) cannot be obtained now.
+    Unavailable,
 } || Allocator.Error;
 
 pub const max_depth = 64;
@@ -473,6 +491,14 @@ pub const Evaluator = struct {
             .name => |n| return scope.lookup(n) orelse ev.failAt(error.Undefined, e.offset, "'{s}' is undefined", .{n}),
             .attr => |a| {
                 const base = try ev.eval(a.base, scope);
+                if (base == .lazy) {
+                    const l = base.lazy;
+                    const found = l.getFn(l.ctx, a.name) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.Unavailable => return ev.failAt(error.Unavailable, e.offset, "'{s}' is unavailable: {s}", .{ try ev.pathText(e), l.reasonFn(l.ctx) }),
+                    };
+                    return found orelse ev.failAt(error.Undefined, e.offset, "'{s}' is undefined", .{try ev.pathText(e)});
+                }
                 if (base != .map)
                     return ev.failAt(error.Invalid, e.offset, "cannot read '{s}' of {s} ({s})", .{ a.name, try ev.pathText(a.base), base.typeName() });
                 return base.get(a.name) orelse ev.failAt(error.Undefined, e.offset, "'{s}' is undefined", .{try ev.pathText(e)});
@@ -520,6 +546,10 @@ pub const Evaluator = struct {
                         return ev.failAt(error.Invalid, e.offset, "'in' a string needs a string, not {s}", .{lhs.typeName()}),
                     .map => if (lhs == .string)
                         rhs.get(lhs.string) != null
+                    else
+                        return ev.failAt(error.Invalid, e.offset, "'in' a mapping needs a string key, not {s}", .{lhs.typeName()}),
+                    .lazy => |l| if (lhs == .string)
+                        l.hasFn(l.ctx, lhs.string)
                     else
                         return ev.failAt(error.Invalid, e.offset, "'in' a mapping needs a string key, not {s}", .{lhs.typeName()}),
                     else => return ev.failAt(error.Invalid, e.offset, "'in' needs a list, string or mapping, not {s}", .{rhs.typeName()}),
@@ -571,7 +601,7 @@ pub const Evaluator = struct {
             .bool => |b| if (b) "true" else "false",
             .int => |i| try std.fmt.allocPrint(ev.arena, "{d}", .{i}),
             .string => |s| s,
-            .list, .map => ev.failAt(error.Invalid, offset, "{s}: cannot use a {s} as text{s}", .{
+            .list, .map, .lazy => ev.failAt(error.Invalid, offset, "{s}: cannot use a {s} as text{s}", .{
                 context, v.typeName(), if (v == .list) " (use the 'join' filter)" else "",
             }),
         };
@@ -966,7 +996,7 @@ fn writeValue(w: *std.Io.Writer, v: Value) std.Io.Writer.Error!void {
             }
             try w.writeByte(']');
         },
-        .map => try w.writeAll("{...}"),
+        .map, .lazy => try w.writeAll("{...}"),
     }
 }
 
@@ -1048,6 +1078,44 @@ test "syntax errors" {
     try expectError("99999999999999999999", error.Syntax, 0, "number '99999999999999999999' is too large");
     try expectError("'\\q'", error.Syntax, 1, "invalid escape '\\q'");
     try expectError("[1, 2", error.Syntax, 5, "unexpected end of expression");
+}
+
+test "lazy mappings" {
+    const Store = struct {
+        reads: usize = 0,
+        fn get(ctx: *anyopaque, name: []const u8) Value.Lazy.LazyError!?Value {
+            const st: *@This() = @ptrCast(@alignCast(ctx));
+            st.reads += 1;
+            if (std.mem.eql(u8, name, "token")) return .{ .string = "t0k" };
+            if (std.mem.eql(u8, name, "locked")) return error.Unavailable;
+            return null;
+        }
+        fn has(_: *anyopaque, name: []const u8) bool {
+            return std.mem.eql(u8, name, "token") or std.mem.eql(u8, name, "locked");
+        }
+        fn reason(_: *anyopaque) []const u8 {
+            return "vault is locked";
+        }
+    };
+    var store: Store = .{};
+    const lazy: Value.Lazy = .{ .ctx = &store, .getFn = Store.get, .hasFn = Store.has, .reasonFn = Store.reason };
+    const scope: Scope = .{ .names = &.{.{ .name = "secrets", .value = .{ .lazy = &lazy } }} };
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diagnostic = .{};
+    const ev: Evaluator = .{ .arena = a, .diag = &diag };
+
+    const t = try parse(a, "{% if 'locked' in secrets %}token={{ secrets.token }}{% endif %}", &diag);
+    try testing.expectEqualStrings("token=t0k", try render(ev, t, &scope));
+    try testing.expectEqual(@as(usize, 1), store.reads);
+
+    try testing.expectError(error.Unavailable, ev.eval(try parseExpression(a, "secrets.locked", &diag), &scope));
+    try testing.expectEqualStrings("'secrets.locked' is unavailable: vault is locked", diag.message);
+    try testing.expectError(error.Undefined, ev.eval(try parseExpression(a, "secrets.none", &diag), &scope));
+    // Unavailable is not swallowed by `default`, which only covers undefined names.
+    try testing.expectError(error.Unavailable, ev.eval(try parseExpression(a, "secrets.locked | default('x')", &diag), &scope));
 }
 
 test "shell quoting" {
