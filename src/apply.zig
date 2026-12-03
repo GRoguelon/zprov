@@ -10,6 +10,7 @@ const checks = @import("checks.zig");
 const execute = @import("execute.zig");
 const secrets = @import("secrets.zig");
 const Progress = @import("progress.zig").Progress;
+const interrupt = @import("interrupt.zig");
 
 pub const Confirm = enum {
     /// Ask once for all changes.
@@ -41,6 +42,8 @@ pub const Result = enum {
     failed,
     /// The user declined or quit.
     aborted,
+    /// Ctrl-C while a step was applied; later steps did not run.
+    interrupted,
 };
 
 pub const Summary = struct {
@@ -143,10 +146,20 @@ pub fn run(
             try w.writeByte('\n');
             try w.flush();
         }
+        interrupt.beginStep();
         const result = executor.apply(s.action.*);
+        interrupt.endStep();
         if (options.progress) |p| p.end();
         result catch |err| switch (err) {
             error.ApplyFailed => {
+                if (interrupt.requested()) {
+                    // The command stopped because of Ctrl-C: say so rather
+                    // than "killed by a signal".
+                    try stepLine(w, st, n, st.paint(.failed, "✗"), s.id);
+                    try w.print("{f}\n", .{st.paint(.failed, "interrupted")});
+                    sum.failed += 1;
+                    break;
+                }
                 try writeFailure(w, n, s.id, options, executor.failure);
                 sum.failed += 1;
                 if (!options.keep_going) break;
@@ -162,6 +175,11 @@ pub fn run(
         }
         try w.print("{f}\n", .{st.paint(.ok, "done")});
         sum.applied += 1;
+        if (interrupt.requested()) break;
+    }
+    if (interrupt.requested()) {
+        sum.result = .interrupted;
+        try w.print("\n{f}\n", .{st.paint(.change, "Interrupted; steps already applied stay applied.")});
     }
     try w.writeByte('\n');
     try st.start(w, if (sum.applied > 0) .ok else .dim);
@@ -173,7 +191,7 @@ pub fn run(
     try st.end(w);
     if (sum.declined > 0) try w.print(", skipped by you {d}", .{sum.declined});
     try w.writeByte('\n');
-    if (sum.failed > 0) sum.result = .failed;
+    if (sum.failed > 0 and sum.result != .interrupted) sum.result = .failed;
     return sum;
 }
 
@@ -481,4 +499,38 @@ test "with a live status line, the result replaces it" {
             "\nApplied 1, failed 0\n",
         fx.out.written(),
     );
+}
+
+test "Ctrl-C during a step stops before the next one" {
+    var fx: Fixture = undefined;
+    try fx.init(two_files, home, &.{});
+    defer fx.deinit();
+    interrupt.request();
+    defer interrupt.reset();
+    const sum = try fx.apply(null, .{ .confirm = .never });
+    try testing.expectEqual(Summary{ .result = .interrupted, .applied = 1 }, sum);
+    try testing.expect(fx.fake.find("/home/me/a") != null);
+    try testing.expect(fx.fake.find("/home/me/b") == null);
+    try testing.expectEqualStrings(
+        \\
+        \\    1 … default#1  create file +1
+        \\    1 ✓ default#1  done
+        \\
+        \\Interrupted; steps already applied stay applied.
+        \\
+        \\Applied 1, failed 0
+        \\
+    , fx.out.written());
+}
+
+test "a command stopped by Ctrl-C shows as interrupted" {
+    var fx: Fixture = undefined;
+    try fx.init("actions:\n  - run: sleep 60\n  - file: /home/me/a\n", home, &.{.{ .argv = "/bin/sh -c sleep 60", .code = 130 }});
+    defer fx.deinit();
+    interrupt.request();
+    defer interrupt.reset();
+    const sum = try fx.apply(null, .{ .confirm = .never, .keep_going = true });
+    try testing.expectEqual(Summary{ .result = .interrupted, .failed = 1 }, sum);
+    try testing.expect(std.mem.find(u8, fx.out.written(), "1 ✗ default#1  interrupted\n") != null);
+    try testing.expect(fx.fake.find("/home/me/a") == null);
 }

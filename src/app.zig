@@ -20,6 +20,7 @@ const facts_mod = @import("facts.zig");
 const platform = @import("platform.zig");
 const style = @import("style.zig");
 const progress_mod = @import("progress.zig");
+const interrupt = @import("interrupt.zig");
 const Style = style.Style;
 
 /// Configuration files larger than this are rejected.
@@ -379,7 +380,10 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .width = progress_mod.terminalWidth(Io.File.stdout()) orelse 80,
         .masker = p.resolver,
     };
-    if (ctx.live) executor.progress = &progress;
+    if (ctx.live) {
+        executor.progress = &progress;
+        interrupt.clear_line_on_abort = true;
+    }
     var buf: [256]u8 = undefined;
     var stdin_reader = Io.File.stdin().reader(ctx.io, &buf);
     const sum = try apply_mod.run(
@@ -404,6 +408,7 @@ fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .applied => if (sum.applied > 0) .changes else .ok,
         .failed => .failed,
         .aborted => .aborted,
+        .interrupted => .interrupted,
     };
 }
 
