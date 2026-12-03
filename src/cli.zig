@@ -6,7 +6,23 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-pub const Command = enum { apply, plan, validate, list, facts, render, secrets, version, help };
+pub const Command = enum {
+    apply,
+    plan,
+    validate,
+    list,
+    facts,
+    render,
+    secrets,
+    completion,
+    version,
+    help,
+    /// Hidden: names for shell completion, one per line.
+    __complete,
+};
+pub const Shell = enum { bash, zsh };
+/// What `__complete` lists.
+pub const Completable = enum { profiles, ids, vars, platforms };
 pub const Color = @import("style.zig").Mode;
 pub const SecretsMode = enum { resolve, skip };
 pub const SudoMode = enum { auto, never };
@@ -54,6 +70,12 @@ pub const Options = struct {
 
     // render.
     render_id: ?[]const u8 = null,
+
+    // completion.
+    shell: Shell = .bash,
+
+    // __complete.
+    completable: Completable = .profiles,
 };
 
 pub const Diagnostic = struct {
@@ -66,15 +88,16 @@ pub const usage =
     \\Usage: zprov [global options] <command> [command options]
     \\
     \\Commands:
-    \\  apply             Converge the machine to the configuration
-    \\  plan              Show what apply would change (apply --dry-run)
-    \\  validate          Check the configuration without touching the machine
-    \\  list              List profiles and their actions
-    \\  facts             Print detected platform facts
-    \\  render <id>       Render a file action's template
-    \\  secrets           Check secret resolution
-    \\  version           Print the version
-    \\  help              Print this help
+    \\  apply               Converge the machine to the configuration
+    \\  plan                Show what apply would change (apply --dry-run)
+    \\  validate            Check the configuration without touching the machine
+    \\  list                List profiles and their actions
+    \\  facts               Print detected platform facts
+    \\  render <id>         Render a file action's template
+    \\  secrets             Check secret resolution
+    \\  completion <shell>  Print a completion script (bash, zsh)
+    \\  version             Print the version
+    \\  help                Print this help
     \\
     \\Global options:
     \\  -f, --file <path>         Configuration file (default ./zprov.yaml, - for stdin)
@@ -343,6 +366,14 @@ const Parser = struct {
         if (o.command == .render) {
             if (extra.len != 1) return p.fail("'render' expects exactly one action id", .{});
             o.render_id = extra[0];
+        } else if (o.command == .completion) {
+            if (extra.len != 1) return p.fail("'completion' expects a shell ({s})", .{comptime choices(Shell)});
+            o.shell = std.meta.stringToEnum(Shell, extra[0]) orelse
+                return p.fail("unsupported shell '{s}' (expected {s})", .{ extra[0], comptime choices(Shell) });
+        } else if (o.command == .__complete) {
+            if (extra.len != 1) return p.fail("'__complete' expects one of {s}", .{comptime choices(Completable)});
+            o.completable = std.meta.stringToEnum(Completable, extra[0]) orelse
+                return p.fail("'__complete' expects one of {s}", .{comptime choices(Completable)});
         } else if (extra.len > 0) {
             return p.fail("unexpected argument '{s}'", .{extra[0]});
         }
@@ -396,7 +427,8 @@ test "no arguments means help" {
 
 test "commands are recognised" {
     inline for (@typeInfo(Command).@"enum".field_names) |name| {
-        if (comptime std.mem.eql(u8, name, "render")) continue;
+        if (comptime std.mem.eql(u8, name, "render") or std.mem.eql(u8, name, "completion") or
+            std.mem.eql(u8, name, "__complete")) continue;
         var arena, const o = try expectParse(&.{name});
         defer arena.deinit();
         try testing.expectEqualStrings(name, @tagName(o.command));
@@ -576,4 +608,24 @@ fn checkParse(args: []const []const u8) !void {
     if (o.command == .render) try testing.expect(o.render_id != null);
     if (o.platform != null) try testing.expect(o.dry_run or o.command == .list or o.command == .render);
     if (o.reveal) try testing.expectEqual(Command.secrets, o.command);
+}
+
+test "completion commands" {
+    {
+        var arena, const o = try expectParse(&.{ "completion", "zsh" });
+        defer arena.deinit();
+        try testing.expectEqual(Command.completion, o.command);
+        try testing.expectEqual(Shell.zsh, o.shell);
+    }
+    {
+        var arena, const o = try expectParse(&.{ "-f", "x.yaml", "-p", "work", "__complete", "ids" });
+        defer arena.deinit();
+        try testing.expectEqual(Command.__complete, o.command);
+        try testing.expectEqual(Completable.ids, o.completable);
+        try testing.expectEqualStrings("work", o.profiles[0]);
+    }
+    try expectUsage(&.{"completion"}, "'completion' expects a shell (bash, zsh)");
+    try expectUsage(&.{ "completion", "fish" }, "unsupported shell 'fish' (expected bash, zsh)");
+    try expectUsage(&.{ "__complete", "x" }, "'__complete' expects one of profiles, ids, vars, platforms");
+    try expectUsage(&.{ "completion", "bash", "-y" }, "option '--yes' is not valid with 'completion'");
 }

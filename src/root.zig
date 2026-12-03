@@ -25,6 +25,7 @@ pub const app = @import("app.zig");
 pub const style = @import("style.zig");
 pub const progress = @import("progress.zig");
 pub const interrupt = @import("interrupt.zig");
+pub const completion = @import("completion.zig");
 
 test {
     std.testing.refAllDecls(@This());

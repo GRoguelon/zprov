@@ -20,6 +20,7 @@ const facts_mod = @import("facts.zig");
 const platform = @import("platform.zig");
 const style = @import("style.zig");
 const progress_mod = @import("progress.zig");
+const completion = @import("completion.zig");
 const interrupt = @import("interrupt.zig");
 const Style = style.Style;
 
@@ -59,8 +60,28 @@ pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .plan => plan(ctx, opts),
         .secrets => secretsCommand(ctx, opts),
         .apply => if (opts.dry_run) plan(ctx, opts) else applyCommand(ctx, opts),
+        .__complete => complete(ctx, opts),
         else => unreachable,
     };
+}
+
+/// Names for shell completion, one per line.
+fn complete(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    if (opts.completable == .platforms) {
+        try completion.writePlatforms(ctx.stdout);
+        return .ok;
+    }
+    const loaded = (try load(ctx, opts)) orelse return .usage;
+    switch (opts.completable) {
+        .profiles => for (loaded.config.profiles) |p| try ctx.stdout.print("{s}\n", .{p.name.value}),
+        // Only ids written in the file: `default#7` is not worth offering.
+        .ids => for (loaded.resolved.steps) |s| {
+            if (s.action.id != null) try ctx.stdout.print("{s}\n", .{s.id});
+        },
+        .vars => for (loaded.resolved.vars) |v| try ctx.stdout.print("{s}\n", .{v.name}),
+        .platforms => unreachable,
+    }
+    return .ok;
 }
 
 fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {

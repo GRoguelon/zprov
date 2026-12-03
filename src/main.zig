@@ -20,6 +20,9 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try arena.alloc([]const u8, argv.len -| 1);
     for (args, argv[1..]) |*dst, src| dst.* = src;
 
+    var discard_buffer: [256]u8 = undefined;
+    var discard: Io.Writer.Discarding = .init(&discard_buffer);
+
     var diag: cli.Diagnostic = .{};
     const opts = cli.parse(arena, args, &diag) catch |err| switch (err) {
         error.Usage => {
@@ -32,7 +35,8 @@ pub fn main(init: std.process.Init) !u8 {
     switch (opts.command) {
         .help => try stdout.writeAll(cli.usage),
         .version => try stdout.print("zprov {s}\n", .{zprov.version}),
-        .validate, .list, .facts, .render, .plan, .apply, .secrets => {
+        .completion => try stdout.writeAll(zprov.completion.script(opts.shell)),
+        .validate, .list, .facts, .render, .plan, .apply, .secrets, .__complete => {
             const no_color = init.environ_map.get("NO_COLOR");
             const term = init.environ_map.get("TERM");
             const code = try zprov.app.run(.{
@@ -40,7 +44,9 @@ pub fn main(init: std.process.Init) !u8 {
                 .io = init.io,
                 .environ = init.environ_map,
                 .stdout = stdout,
-                .stderr = stderr,
+                // Completion must stay quiet: a broken configuration just
+                // completes nothing.
+                .stderr = if (opts.command == .__complete) &discard.writer else stderr,
                 .out = .{ .color = zprov.style.enabled(opts.color, Io.File.stdout().isTty(init.io) catch false, no_color, term) },
                 .err = .{ .color = zprov.style.enabled(opts.color, Io.File.stderr().isTty(init.io) catch false, no_color, term) },
                 .live = (Io.File.stdout().isTty(init.io) catch false) and

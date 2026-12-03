@@ -1,0 +1,131 @@
+#compdef zprov
+# zsh completion for zprov.
+# Load it with `eval "$(zprov completion zsh)"` in ~/.zshrc (after compinit),
+# or save it as `_zprov` in a directory of $fpath.
+
+# Names from the configuration: profiles, ids, vars or platforms. The -f and
+# -p options already typed select the file and profiles.
+_zprov_names() {
+    local -a cfg
+    local i w value
+    # Up to the word being completed, excluded.
+    for ((i = 2; i < _zprov_current; i++)); do
+        w=${_zprov_words[i]}
+        case $w in
+            -f | --file | -p | --profile)
+                ((i + 1 < _zprov_current)) || break
+                value=${(Q)_zprov_words[i + 1]}
+                [[ $value == '~/'* ]] && value=$HOME/${value#'~/'}
+                cfg+=($w $value)
+                ((i++))
+                ;;
+            --file=* | --profile=*)
+                value=${(Q)w#*=}
+                [[ $value == '~/'* ]] && value=$HOME/${value#'~/'}
+                cfg+=(${w%%=*}=$value)
+                ;;
+        esac
+    done
+    ${_zprov_words[1]} $cfg __complete $1 2>/dev/null
+}
+
+_zprov_profiles() {
+    local -a names
+    names=(${(f)"$(_zprov_names profiles)"})
+    _describe -t profiles 'profile' names
+}
+
+_zprov_ids() {
+    local -a names
+    names=(${(f)"$(_zprov_names ids)"})
+    _describe -t ids 'action id' names
+}
+
+_zprov_vars() {
+    local -a names
+    names=(${(f)"$(_zprov_names vars)"})
+    compadd -S = -q -- $names
+}
+
+_zprov_platforms() {
+    local -a names
+    names=(${(f)"$(_zprov_names platforms)"})
+    _describe -t platforms 'platform' names
+}
+
+_zprov() {
+    local curcontext=$curcontext state line ret=1
+    # The whole command line, before _arguments shifts $words.
+    local -a _zprov_words
+    _zprov_words=($words)
+    local _zprov_current=$CURRENT
+
+    local -a global
+    global=(
+        '(-f --file)'{-f+,--file=}'[configuration file]:file:_files'
+        '*'{-p+,--profile=}'[profile to apply]:profile:_zprov_profiles'
+        '*--var=[override a variable]:variable:_zprov_vars'
+        '--color=[when to use colors]:when:(auto always never)'
+        '(- *)'{-h,--help}'[print help]'
+    )
+
+    local -a commands
+    commands=(
+        'apply:converge the machine to the configuration'
+        'plan:show what apply would change'
+        'validate:check the configuration'
+        'list:list profiles and their actions'
+        'facts:print detected platform facts'
+        "render:render a file action's template"
+        'secrets:check secret resolution'
+        'completion:print a completion script'
+        'version:print the version'
+        'help:print help'
+    )
+
+    _arguments -C -s : $global \
+        '1:command:->command' \
+        '*::argument:->argument' && ret=0
+
+    case $state in
+        command)
+            _describe -t commands 'command' commands && ret=0
+            ;;
+        argument)
+            local -a selection platform secrets sudo
+            selection=(
+                '*--only=[run only these actions]:action id:_zprov_ids'
+                '*--skip=[skip these actions]:action id:_zprov_ids'
+                '--from=[start at this action]:action id:_zprov_ids'
+                '--keep-going[continue after a failure]'
+                '--no-diff[hide file diffs]'
+            )
+            platform=('--platform=[pretend to be another platform]:platform:_zprov_platforms')
+            secrets=('--secrets=[how to get secrets]:mode:(resolve skip)')
+            sudo=('--sudo=[when to use sudo]:mode:(auto never)')
+            case $words[1] in
+                apply)
+                    _arguments -s : $global $selection $platform $secrets $sudo \
+                        '(-n --dry-run -y --yes -i --interactive)'{-n,--dry-run}'[only check, change nothing]' \
+                        '(-n --dry-run -y --yes -i --interactive)'{-y,--yes}'[apply without confirmation]' \
+                        '(-n --dry-run -y --yes -i --interactive)'{-i,--interactive}'[confirm each step]' \
+                        && ret=0
+                    ;;
+                plan) _arguments -s : $global $selection $platform $secrets $sudo && ret=0 ;;
+                list) _arguments -s : $global $platform && ret=0 ;;
+                render) _arguments -s : $global $platform $secrets '1:action id:_zprov_ids' && ret=0 ;;
+                secrets) _arguments -s : $global '--reveal[show secret values]' && ret=0 ;;
+                facts) _arguments -s : $global '--json[print the facts as JSON]' && ret=0 ;;
+                completion) _arguments -s : '1:shell:(bash zsh)' && ret=0 ;;
+                *) _arguments -s : $global && ret=0 ;;
+            esac
+            ;;
+    esac
+    return ret
+}
+
+if [[ $funcstack[1] == _zprov ]]; then
+    _zprov "$@"
+else
+    compdef _zprov zprov
+fi
