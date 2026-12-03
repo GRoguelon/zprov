@@ -23,6 +23,17 @@ pub const EnvVar = struct {
     value: []const u8,
 };
 
+/// Hooks called while a command runs, to show progress: `tick` about every
+/// `Watch.interval`, and `output` with everything the command printed so
+/// far whenever it prints more.
+pub const Watch = struct {
+    ctx: *anyopaque,
+    tickFn: *const fn (ctx: *anyopaque) void,
+    outputFn: *const fn (ctx: *anyopaque, stdout: []const u8, stderr: []const u8) void,
+
+    pub const interval_ms = 80;
+};
+
 pub const RunOptions = struct {
     cwd: ?[]const u8 = null,
     /// Added to (or overriding) the process environment.
@@ -33,6 +44,8 @@ pub const RunOptions = struct {
     /// Attach stdin and stderr to the terminal so the program can prompt
     /// the user; stdout is still captured (e.g. `op signin --raw`).
     interactive: bool = false,
+    /// Report progress while the command runs (ignored when interactive).
+    watch: ?Watch = null,
 };
 
 pub const RunResult = struct {
@@ -319,7 +332,7 @@ pub const RealSystem = struct {
             env_map = try r.environ.clone(arena);
             for (options.env) |v| try env_map.?.put(v.name, v.value);
         }
-        if (options.stdin != null or options.interactive)
+        if (options.stdin != null or options.interactive or options.watch != null)
             return r.runWithInput(arena, argv, options, if (env_map) |*m| m else null);
         const res = std.process.run(arena, r.io, .{
             .argv = argv,
@@ -342,14 +355,14 @@ pub const RealSystem = struct {
         };
     }
 
-    /// `run` with data on stdin, or attached to the terminal.
+    /// `run` with data on stdin, attached to the terminal, or watched.
     fn runWithInput(r: *RealSystem, arena: Allocator, argv: []const []const u8, options: RunOptions, env_map: ?*const std.process.Environ.Map) Error!RunResult {
         const limit: Io.Limit = .limited(16 * 1024 * 1024);
         var child = std.process.spawn(r.io, .{
             .argv = argv,
             .cwd = if (options.cwd) |c| .{ .path = c } else .inherit,
             .environ_map = env_map,
-            .stdin = if (options.stdin != null) .pipe else .inherit,
+            .stdin = if (options.stdin != null) .pipe else if (options.interactive) .inherit else .ignore,
             .stdout = .pipe,
             .stderr = if (options.interactive) .inherit else .pipe,
         }) catch |err| switch (err) {
@@ -380,9 +393,19 @@ pub const RealSystem = struct {
             var multi: Io.File.MultiReader = undefined;
             multi.init(arena, r.io, buffers.toStreams(), &.{ child.stdout.?, child.stderr.? });
             defer multi.deinit();
-            while (multi.fill(64, .none)) |_| {} else |err| switch (err) {
-                error.EndOfStream => {},
-                else => return r.fail("reading the output of '{s}' failed: {t}", .{ argv[0], err }),
+            const watch = options.watch;
+            const timeout: Io.Timeout = if (watch != null)
+                .{ .duration = .{ .raw = .fromMilliseconds(Watch.interval_ms), .clock = .awake } }
+            else
+                .none;
+            while (true) {
+                if (multi.fill(64, timeout)) |_| {
+                    if (watch) |wt| wt.outputFn(wt.ctx, multi.reader(0).buffered(), multi.reader(1).buffered());
+                } else |err| switch (err) {
+                    error.EndOfStream => break,
+                    error.Timeout => if (watch) |wt| wt.tickFn(wt.ctx),
+                    else => return r.fail("reading the output of '{s}' failed: {t}", .{ argv[0], err }),
+                }
             }
             multi.checkAnyError() catch |err| return r.fail("reading the output of '{s}' failed: {t}", .{ argv[0], err });
             stdout = try multi.toOwnedSlice(0);
@@ -621,6 +644,40 @@ test "real system on this machine" {
     try testing.expect(try s.info("/nonexistent/zprov") == null);
     try testing.expectEqual(Kind.directory, (try s.info("/")).?.kind);
     try testing.expect((try s.owner(a, "/")) != null);
+}
+
+test "real system reports progress while a command runs" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("PATH", "/usr/bin:/bin");
+    var real: RealSystem = .{ .io = testing.io, .environ = &environ, .gpa = a };
+    const Seen = struct {
+        ticks: usize = 0,
+        outputs: usize = 0,
+        last_stdout: []const u8 = "",
+        fn tick(ctx: *anyopaque) void {
+            const self_: *@This() = @ptrCast(@alignCast(ctx));
+            self_.ticks += 1;
+        }
+        fn output(ctx: *anyopaque, out: []const u8, err: []const u8) void {
+            _ = err;
+            const self_: *@This() = @ptrCast(@alignCast(ctx));
+            self_.outputs += 1;
+            self_.last_stdout = out;
+        }
+    };
+    var seen: Seen = .{};
+    const res = try real.system().shell(a, "echo one; sleep 0.3; echo two; echo warn >&2", .{
+        .watch = .{ .ctx = &seen, .tickFn = Seen.tick, .outputFn = Seen.output },
+    });
+    try testing.expect(res.ok());
+    try testing.expectEqualStrings("one\ntwo\n", res.stdout);
+    try testing.expectEqualStrings("warn\n", res.stderr);
+    // The 0.3 s pause spans a few 80 ms ticks.
+    try testing.expect(seen.ticks >= 2);
+    try testing.expect(seen.outputs >= 2);
 }
 
 test "real system writes, links and deletes" {
