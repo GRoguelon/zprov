@@ -11,6 +11,8 @@ const context = @import("context.zig");
 const template = @import("template.zig");
 const checks = @import("checks.zig");
 const system = @import("system.zig");
+const execute = @import("execute.zig");
+const apply_mod = @import("apply.zig");
 const suggest = @import("suggest.zig");
 const yaml = @import("yaml.zig");
 const facts_mod = @import("facts.zig");
@@ -43,10 +45,7 @@ pub fn run(ctx: Context, opts: cli.Options) !cli.ExitCode {
         .facts => facts(ctx, opts),
         .render => renderCommand(ctx, opts),
         .plan => plan(ctx, opts),
-        .apply => if (opts.dry_run) plan(ctx, opts) else blk: {
-            try ctx.stderr.writeAll("zprov: 'apply' is not implemented yet; use 'plan' or 'apply --dry-run'\n");
-            break :blk .failed;
-        },
+        .apply => if (opts.dry_run) plan(ctx, opts) else applyCommand(ctx, opts),
         else => unreachable,
     };
 }
@@ -234,10 +233,21 @@ fn reportUnknownId(ctx: Context, id: []const u8, ids: []const []const u8) !void 
     } else try ctx.stderr.print("zprov: no action '{s}' in the selected profiles\n", .{id});
 }
 
-fn plan(ctx: Context, opts: cli.Options) !cli.ExitCode {
-    const loaded = (try load(ctx, opts)) orelse return .usage;
-    const f = (try machineFacts(ctx, opts)) orelse return .usage;
-    const selected = (try selectSteps(ctx, opts, loaded.resolved.steps)) orelse return .usage;
+/// Everything `plan` and `apply` share: the loaded config, the selected
+/// steps, the checker and the outcomes of the checks (already printed).
+const Planned = struct {
+    loaded: Loaded,
+    steps: []const resolve.Step,
+    outcomes: []const checks.Outcome,
+    summary: PlanSummary,
+    checker: *checks.Checker,
+    real: *system.RealSystem,
+};
+
+fn planSteps(ctx: Context, opts: cli.Options) !?Planned {
+    const loaded = (try load(ctx, opts)) orelse return null;
+    const f = (try machineFacts(ctx, opts)) orelse return null;
+    const selected = (try selectSteps(ctx, opts, loaded.resolved.steps)) orelse return null;
     const scope = try ctx.arena.create(template.Scope);
     scope.* = try context.rootScope(
         ctx.arena,
@@ -246,8 +256,10 @@ fn plan(ctx: Context, opts: cli.Options) !cli.ExitCode {
         try context.fromEnviron(ctx.arena, ctx.environ),
         try context.placeholderSecrets(ctx.arena, loaded.resolved.secrets),
     );
-    var real: system.RealSystem = .{ .io = ctx.io, .environ = ctx.environ, .gpa = ctx.arena };
-    var checker: checks.Checker = .{
+    const real = try ctx.arena.create(system.RealSystem);
+    real.* = .{ .io = ctx.io, .environ = ctx.environ, .gpa = ctx.arena };
+    const checker = try ctx.arena.create(checks.Checker);
+    checker.* = .{
         .arena = ctx.arena,
         .sys = real.system(),
         .machine = .{ .arena = ctx.arena, .facts = f, .scope = scope },
@@ -267,13 +279,63 @@ fn plan(ctx: Context, opts: cli.Options) !cli.ExitCode {
         try w.print("secrets  {d} not resolved (password managers are not supported yet; placeholders used)\n", .{loaded.resolved.secrets.len});
     try w.writeByte('\n');
 
-    const outcomes = try ctx.arena.alloc(checks.Outcome, loaded.resolved.steps.len);
-    for (loaded.resolved.steps, outcomes, selected) |s, *o, sel| {
+    const steps = loaded.resolved.steps;
+    const outcomes = try ctx.arena.alloc(checks.Outcome, steps.len);
+    for (steps, outcomes, selected) |s, *o, sel| {
         o.* = if (sel) try checker.check(s.action.*) else .{ .skipped = "not selected" };
     }
-    const summary = try writeOutcomes(w, loaded.path, loaded.resolved.steps, outcomes, f, !opts.no_diff);
-    if (summary.failed > 0) return .failed;
-    return if (summary.changes + summary.unknown > 0) .changes else .ok;
+    const summary = try writeOutcomes(w, loaded.path, steps, outcomes, f, !opts.no_diff);
+    return .{ .loaded = loaded, .steps = steps, .outcomes = outcomes, .summary = summary, .checker = checker, .real = real };
+}
+
+fn plan(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const p = (try planSteps(ctx, opts)) orelse return .usage;
+    if (p.summary.failed > 0) return .failed;
+    return if (p.summary.changes + p.summary.unknown > 0) .changes else .ok;
+}
+
+fn applyCommand(ctx: Context, opts: cli.Options) !cli.ExitCode {
+    const tty = Io.File.stdin().isTty(ctx.io) catch false;
+    if (!opts.yes and !tty) {
+        try ctx.stderr.writeAll("zprov: confirmation needed but stdin is not a terminal; use -y to apply without asking\n");
+        return .usage;
+    }
+    const p = (try planSteps(ctx, opts)) orelse return .usage;
+    if (p.summary.failed > 0) {
+        try ctx.stdout.writeAll("\nSome checks failed; fix them before applying. Nothing was changed.\n");
+        return .failed;
+    }
+
+    var executor: execute.Executor = .{
+        .checker = p.checker,
+        .sudo_mode = switch (opts.sudo) {
+            .auto => .auto,
+            .never => .never,
+        },
+        .tmp_dir = env(ctx, "TMPDIR") orelse "/tmp",
+    };
+    var buf: [256]u8 = undefined;
+    var stdin_reader = Io.File.stdin().reader(ctx.io, &buf);
+    const sum = try apply_mod.run(
+        ctx.stdout,
+        if (tty) &stdin_reader.interface else null,
+        p.steps,
+        p.outcomes,
+        p.checker,
+        &executor,
+        .{
+            .confirm = if (opts.yes) .never else if (opts.interactive) .each else .once,
+            .keep_going = opts.keep_going,
+            .show_diff = !opts.no_diff,
+            .config_path = p.loaded.path,
+        },
+    );
+    return switch (sum.result) {
+        .up_to_date => .ok,
+        .applied => if (sum.applied > 0) .changes else .ok,
+        .failed => .failed,
+        .aborted => .aborted,
+    };
 }
 
 pub const PlanSummary = struct {
