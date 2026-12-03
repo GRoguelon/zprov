@@ -810,6 +810,10 @@ const Decoder = struct {
         };
         if (out.lines.len == 0 and out.replace.len == 0 and out.block == null and out.absent.len == 0)
             return d.fail(te.key_pos, "'edit' needs at least one of lines, replace, block or absent", .{});
+        for (out.absent) |gone| for (out.lines) |wanted| {
+            if (std.mem.eql(u8, gone.value, wanted.value))
+                return d.fail(gone.pos, "'{s}' is listed in both 'lines' and 'absent'", .{gone.value});
+        };
         return out;
     }
 
@@ -1033,7 +1037,7 @@ test "edit actions" {
         \\    lines:
         \\      - "PasswordAuthentication no"
         \\    replace:
-        \\      - match: "#?PermitRootLogin *"
+        \\      - match: "*PermitRootLogin *"
         \\        with: "PermitRootLogin no"
         \\    block:
         \\      marker: "zprov:ssh-hardening"
@@ -1050,7 +1054,7 @@ test "edit actions" {
     defer t.deinit();
     const sshd = t.config.profiles[0].actions[0].kind.edit;
     try testing.expectEqualStrings("PasswordAuthentication no", sshd.lines[0].value);
-    try testing.expectEqualStrings("#?PermitRootLogin *", sshd.replace[0].match.value);
+    try testing.expectEqualStrings("*PermitRootLogin *", sshd.replace[0].match.value);
     try testing.expectEqualStrings("PermitRootLogin no", sshd.replace[0].with.value);
     try testing.expectEqualStrings("zprov:ssh-hardening", sshd.block.?.marker.value);
     try testing.expectEqualStrings("#", sshd.block.?.comment);
@@ -1064,6 +1068,7 @@ test "edit actions" {
 test "edit errors" {
     const p = "actions:\n  - edit: x\n";
     try expectInvalid(p, 2, 5, "'edit' needs at least one of lines, replace, block or absent");
+    try expectInvalid(p ++ "    lines: [a, b]\n    absent: [c, b]\n", 4, 17, "'b' is listed in both 'lines' and 'absent'");
     try expectInvalid(p ++ "    lines: [\"a\\nb\"]\n", 3, 13, "'lines' must be a single line");
     try expectInvalid(p ++ "    replace: {match: a, with: b}\n", 3, 14, "'replace' must be a list, found a mapping");
     try expectInvalid(p ++ "    replace:\n      - match: a\n", 4, 9, "'replace' entry requires 'with'");
