@@ -123,7 +123,9 @@ pub const Checker = struct {
             .file => |f| c.file(f),
             .delete => |d| c.delete(d),
             .edit => |e| c.editFile(e),
-            .install, .uninstall, .run, .service => .{ .unknown = "not checked yet" },
+            .install => |p| c.packages(p, .install),
+            .uninstall => |p| c.packages(p, .uninstall),
+            .run, .service => .{ .unknown = "not checked yet" },
         };
     }
 
@@ -251,6 +253,46 @@ pub const Checker = struct {
         }
         if (parts.items.len == 0) return .in_sync;
         return .{ .change = .{ .summary = try std.mem.join(c.arena, ", ", parts.items), .diff = content_diff } };
+    }
+
+    /// The package manager for an override: the one it names, or the
+    /// machine's main one.
+    pub fn manager(c: *Checker, selector: @import("platform.zig").Selector) ?[]const u8 {
+        if (selector.qualifier) |q| if (q.kind == .package_manager) return q.name;
+        return c.machine.facts.pkg;
+    }
+
+    fn packages(c: *Checker, p: config.Packages, comptime direction: enum { install, uninstall }) Error!Outcome {
+        const choice = p.choices[facts_mod.choose(p.choices, c.machine.facts).?];
+        const mgr = c.manager(choice.selector) orelse return c.fail(choice.pos, "no package manager found on this machine", .{});
+        var todo: std.ArrayList([]const u8) = .empty;
+        for (choice.value.?) |t| {
+            const name = try c.render(t);
+            const installed = try c.isInstalled(mgr, name, t.pos);
+            if (installed != (direction == .install)) try todo.append(c.arena, name);
+        }
+        if (todo.items.len == 0) return .in_sync;
+        return .{ .change = .{ .summary = try std.fmt.allocPrint(c.arena, "{t} {s} ({s})", .{ direction, try std.mem.join(c.arena, ", ", todo.items), mgr }) } };
+    }
+
+    pub fn isInstalled(c: *Checker, mgr: []const u8, name: []const u8, pos: config.Pos) Error!bool {
+        const eql = std.mem.eql;
+        const argv: []const []const u8 = if (eql(u8, mgr, "brew"))
+            &.{ "brew", "list", "--formula", "--versions", name }
+        else if (eql(u8, mgr, "cask"))
+            &.{ "brew", "list", "--cask", "--versions", name }
+        else if (eql(u8, mgr, "apt"))
+            &.{ "dpkg-query", "-W", "-f=${Status}", name }
+        else if (eql(u8, mgr, "dnf"))
+            &.{ "rpm", "-q", "--quiet", name }
+        else if (eql(u8, mgr, "pacman"))
+            &.{ "pacman", "-Q", name }
+        else
+            return c.fail(pos, "checking packages with {s} is not supported yet", .{mgr});
+        const res = try c.sys.run(c.arena, argv, .{});
+        if (res.code == 127) return c.fail(pos, "'{s}' is not available on this machine", .{argv[0]});
+        if (eql(u8, mgr, "apt")) return res.ok() and std.mem.find(u8, res.stdout, "install ok installed") != null;
+        return res.ok();
     }
 
     fn delete(c: *Checker, d: config.Delete) Error!Outcome {
@@ -477,6 +519,65 @@ test "edit" {
     try expectSummary(o[0], .change, "update content +1 -1");
     try testing.expectEqual(Outcome.in_sync, o[1]);
     try expectSummary(o[2], .failed, "'/etc/missing' does not exist");
+}
+
+test "install and uninstall" {
+    var t = try checkOnFake(
+        \\actions:
+        \\  - install: [git, jq]
+        \\  - install: { macos.cask: firefox, linux.apt: firefox-esr }
+        \\  - install: curl
+        \\  - uninstall: [telnet, nano]
+    , mac, &.{}, &.{
+        .{ .argv = "brew list --formula --versions git", .stdout = "git 2.47.0\n" },
+        .{ .argv = "brew list --formula --versions jq", .code = 1 },
+        .{ .argv = "brew list --cask --versions firefox", .code = 1 },
+        .{ .argv = "brew list --formula --versions curl", .stdout = "curl 8.0\n" },
+        .{ .argv = "brew list --formula --versions telnet", .stdout = "telnet 1\n" },
+        .{ .argv = "brew list --formula --versions nano", .code = 1 },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try expectSummary(o[0], .change, "install jq (brew)");
+    try expectSummary(o[1], .change, "install firefox (cask)");
+    try testing.expectEqual(Outcome.in_sync, o[2]);
+    try expectSummary(o[3], .change, "uninstall telnet (brew)");
+}
+
+test "install on linux package managers" {
+    const debian: facts_mod.Facts = .{ .os = .linux, .arch = "x86_64", .distro = "debian", .pkg = "apt", .pkg_managers = &.{ "apt", "dnf" }, .service = "systemd" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - install: [git, vim]
+        \\  - install: { linux.dnf: htop }
+        \\  - install: { linux.pacman: fd }
+    , debian, &.{}, &.{
+        .{ .argv = "dpkg-query -W -f=${Status} git", .stdout = "install ok installed" },
+        .{ .argv = "dpkg-query -W -f=${Status} vim", .stdout = "deinstall ok config-files" },
+        .{ .argv = "rpm -q --quiet htop" },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try expectSummary(o[0], .change, "install vim (apt)");
+    try testing.expectEqual(Outcome.in_sync, o[1]);
+    try expectSummary(o[2], .skipped, "no override for this platform");
+}
+
+test "install failures" {
+    const bare: facts_mod.Facts = .{ .os = .linux, .arch = "x86_64" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - install: git
+    , bare, &.{}, &.{});
+    defer t.deinit();
+    try expectSummary(t.outcomes[0], .failed, "no package manager found on this machine");
+
+    var u = try checkOnFake(
+        \\actions:
+        \\  - install: git
+    , mac, &.{}, &.{});
+    defer u.deinit();
+    try expectSummary(u.outcomes[0], .failed, "'brew' is not available on this machine");
 }
 
 test "skipped steps" {
