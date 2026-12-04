@@ -434,7 +434,10 @@ pub const Checker = struct {
     pub fn serviceBackend(c: *Checker, selector: @import("platform.zig").Selector, pos: config.Pos) Error!ServiceBackend {
         const name = blk: {
             if (selector.qualifier) |q| if (q.kind == .service_manager or std.mem.eql(u8, q.name, "brew")) break :blk q.name;
-            break :blk c.machine.facts.service orelse return c.fail(pos, "no service manager found on this machine", .{});
+            break :blk c.machine.facts.service orelse {
+                if (c.machine.facts.wsl) return c.fail(pos, "systemd is not running in this WSL distro; enable it with '[boot] systemd=true' in /etc/wsl.conf, then run 'wsl --shutdown' from Windows", .{});
+                return c.fail(pos, "no service manager found on this machine", .{});
+            };
         };
         return std.meta.stringToEnum(ServiceBackend, name) orelse c.fail(pos, "services with {s} are not supported", .{name});
     }
@@ -874,6 +877,16 @@ test "services" {
     try expectSummary(o[0], .change, "start and enable docker (systemd)");
     try testing.expectEqual(Outcome.in_sync, o[1]);
     try expectSummary(o[2], .change, "stop syncthing (systemd)");
+}
+
+test "services on WSL without systemd" {
+    const wsl: facts_mod.Facts = .{ .os = .linux, .wsl = true, .arch = "x86_64", .pkg = "apt", .pkg_managers = &.{"apt"} };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - service: docker
+    , wsl, &.{}, &.{});
+    defer t.deinit();
+    try expectSummary(t.outcomes[0], .failed, "systemd is not running in this WSL distro; enable it with '[boot] systemd=true' in /etc/wsl.conf, then run 'wsl --shutdown' from Windows");
 }
 
 test "services on macOS" {

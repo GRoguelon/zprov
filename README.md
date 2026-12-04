@@ -39,6 +39,7 @@ binary on your `PATH`:
 |---|---|
 | Linux x86_64 | `zprov-<version>-x86_64-linux.tar.gz` |
 | Linux arm64 | `zprov-<version>-aarch64-linux.tar.gz` |
+| WSL | the Linux archive for your CPU |
 | macOS Apple silicon | `zprov-<version>-aarch64-macos.tar.gz` |
 
 ```sh
@@ -259,6 +260,11 @@ Different names per platform:
 The most specific selector wins: `linux.ubuntu` > `linux.apt` > `linux` >
 `default`.
 
+WSL runs the Linux binary and is Linux to zprov, with `facts.wsl` set:
+`linux` selectors match it, and `wsl` (or `wsl.apt`, `wsl.ubuntu`, …)
+matches only WSL. Services need systemd, which a WSL distro runs only with
+`[boot] systemd=true` in `/etc/wsl.conf`.
+
 ### Templates
 
 String fields (paths, commands, `env:`, `vars` values) are templates.
@@ -324,7 +330,7 @@ useful as a reference for people.
 
 ## Limits in v0.3
 
-- macOS and Linux only; WSL and Windows come later.
+- macOS, Linux and WSL; native Windows comes later.
 - No package upgrades or version pinning, no `include:`, no tags, no change
   handlers (restart a service when a file changes).
 - `edit` matches globs, not regular expressions.

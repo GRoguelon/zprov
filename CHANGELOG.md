@@ -14,6 +14,8 @@ A release is published from the section whose heading matches the pushed tag
 - The configuration is also looked for in `~/.zprov.yaml`, between
   `./zprov.yaml` and `~/.config/zprov/zprov.yaml`, and every default
   location also accepts the `.yml` extension.
+- WSL is supported, as Linux with `facts.wsl` set. A `service` action in a
+  WSL distro without systemd explains how to enable it.
 
 ## [0.3.0] - 2026-12-03
 

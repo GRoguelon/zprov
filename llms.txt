@@ -270,7 +270,10 @@ mappings (`install`, `uninstall`, `service`, secrets) and with `--platform`.
 - `default`: only as a key in a per-platform mapping, as the fallback.
 - Specificity: distro (`linux.ubuntu`) > manager (`linux.apt`) > OS
   (`linux`) > `default`. Ties go to the first one written.
-- Windows and WSL are not supported yet.
+- WSL is Linux with `facts.wsl = true`: `linux`, `linux.apt`, … match it;
+  `wsl`, `wsl.apt`, `wsl.ubuntu`, … match only WSL. Services need systemd
+  (`[boot] systemd=true` in `/etc/wsl.conf`).
+- Native Windows is not supported yet.
 
 ## Variables
 
@@ -372,7 +375,7 @@ Facts (`zprov facts` shows the real values):
 | `facts.os_version` | `15.2` |
 | `facts.distro`, `facts.distro_version`, `facts.distro_like` | `ubuntu`, `24.04`, `debian` (empty on macOS) |
 | `facts.arch` | `arm64`, `x86_64` |
-| `facts.wsl` | `false` |
+| `facts.wsl` | `false` (`true` on WSL) |
 | `facts.pkg` | `brew`, `apt`, `dnf`, `pacman` |
 | `facts.pkg_managers` | `[brew, cask]` |
 | `facts.service` | `launchd`, `systemd` |
