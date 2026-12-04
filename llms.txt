@@ -61,7 +61,7 @@ type and these common fields:
 | `name` | string | Label shown in the output. |
 | `platforms` | list of selectors | Run only on these platforms; skipped elsewhere. |
 | `when` | expression | Run only if true. A bare expression, NOT wrapped in `{{ }}`. |
-| `sudo` | `auto` \| `true` \| `false` | Default `auto`: root for apt/dnf/pacman, system services, files the user cannot write. Never for brew. |
+| `sudo` | `auto` \| `true` \| `false` | Default `auto`: root for apt/dnf/pacman, system services, files the user cannot write. Never for brew. Ignored on Windows (no sudo; run zprov elevated). |
 
 ### install / uninstall
 
@@ -251,11 +251,14 @@ login.
 | `enabled` | bool | unmanaged |
 | `scope` | `system` \| `user` | `system` |
 
-Service selectors use a service manager (`linux.systemd`, `macos.launchd`),
+Service selectors use a service manager (`linux.systemd`, `macos.launchd`,
+`windows.scm`),
 `macos.brew` (for `brew services`), an OS or a distro, never `apt`/`dnf`/
 `pacman`. Service names contain no whitespace. A launchd service needs its
 plist written by an earlier `file` action (`~/Library/LaunchAgents/<label>.plist`
 for `scope: user`, `/Library/LaunchDaemons/<label>.plist` for `system`).
+On Windows (`sc.exe`), `enabled: false` means start on demand, `scope: user`
+is an error, and changes need zprov to run in an elevated terminal.
 
 ```yaml
 - service:
@@ -280,7 +283,7 @@ mappings (`install`, `uninstall`, `service`, secrets) and with `--platform`.
   (services), distros: `debian`, `ubuntu`, `linuxmint`, `pop`, `fedora`,
   `rhel`, `centos`, `rocky`, `almalinux`, `arch`, `manjaro`, `endeavouros`,
   `opensuse`, `alpine`, `nixos`.
-- Windows qualifiers: `winget`, `choco` (packages). winget is used when both
+- Windows qualifiers: `winget`, `choco` (packages), `scm` (services). winget is used when both
   are installed. Chocolatey needs an elevated terminal (there is no sudo).
 - `default`: only as a key in a per-platform mapping, as the fallback.
 - Specificity: distro (`linux.ubuntu`) > manager (`linux.apt`) > OS
@@ -393,7 +396,7 @@ Facts (`zprov facts` shows the real values):
 | `facts.wsl` | `false` (`true` on WSL) |
 | `facts.pkg` | `brew`, `apt`, `dnf`, `pacman`, `winget`, `choco` |
 | `facts.pkg_managers` | `[brew, cask]` |
-| `facts.service` | `launchd`, `systemd` |
+| `facts.service` | `launchd`, `systemd`, `scm` (Windows) |
 | `facts.shell` | `sh`; on Windows `pwsh` or `powershell` |
 | `facts.hostname`, `facts.user`, `facts.home` | |
 

@@ -104,7 +104,10 @@ pub const Executor = struct {
         if (e.progress) |p| if (!opts.interactive) {
             opts.watch = p.watch();
         };
-        if (root) {
+        // Windows has no sudo: such a command needs zprov itself to run
+        // elevated, which the error then says.
+        const windows = e.checker.machine.facts.os == .windows;
+        if (root and !windows) {
             try e.ensureSudo(a);
             // Pass the environment through `env`, which sudo would drop.
             var list: std.ArrayList([]const u8) = .empty;
@@ -122,8 +125,9 @@ pub const Executor = struct {
         const output = std.mem.trim(u8, if (res.stderr.len > 0) res.stderr else res.stdout, " \n");
         const tail = output[(std.mem.findScalarLast(u8, output[0..output.len -| 1], '\n') orelse 0)..];
         const joined = label orelse try std.mem.join(e.arena(), " ", full);
+        const hint = if (root and windows) " (it may need an elevated terminal)" else "";
         if (res.code) |code|
-            return e.fail(a.pos, "'{s}' exited with {d}{s}{s}", .{ joined, code, if (tail.len > 0) ": " else "", std.mem.trim(u8, tail, " \n") });
+            return e.fail(a.pos, "'{s}' exited with {d}{s}{s}{s}", .{ joined, code, if (tail.len > 0) ": " else "", std.mem.trim(u8, tail, " \r\n"), hint });
         return e.fail(a.pos, "'{s}' was killed by a signal", .{joined});
     }
 
@@ -132,6 +136,7 @@ pub const Executor = struct {
     fn privileged(e: *Executor, a: config.Action, result: system.Error!void, fallback: []const []const u8) Error!void {
         result catch |err| switch (err) {
             error.AccessDenied => {
+                if (e.checker.machine.facts.os == .windows) return e.fail(a.pos, "{s} (run zprov from an elevated terminal)", .{e.sys().lastError()});
                 if (!e.sudoAllowed(a)) return e.fail(a.pos, "{s}", .{e.sys().lastError()});
                 return e.command(a, fallback, .{}, true);
             },
@@ -146,6 +151,7 @@ pub const Executor = struct {
     fn write(e: *Executor, a: config.Action, path: []const u8, data: []const u8, mode: ?u12) Error!void {
         e.sys().writeFile(e.arena(), path, data, mode) catch |err| switch (err) {
             error.AccessDenied => {
+                if (e.checker.machine.facts.os == .windows) return e.fail(a.pos, "{s} (run zprov from an elevated terminal)", .{e.sys().lastError()});
                 if (!e.sudoAllowed(a)) return e.fail(a.pos, "{s}", .{e.sys().lastError()});
                 // Stage as ourselves, then copy in place as root (cp keeps
                 // the target's owner and mode when it exists).
@@ -319,6 +325,12 @@ pub const Executor = struct {
                     try e.command(a, try std.mem.concat(e.arena(), []const u8, &.{ base, &.{ if (want) "enable" else "disable", name } }), .{}, root);
                 if (state.running != want_running)
                     try e.command(a, try std.mem.concat(e.arena(), []const u8, &.{ base, &.{ if (want_running) "start" else "stop", name } }), .{}, root);
+            },
+            .scm => {
+                if (svc.enabled) |want| if (state.enabled != want)
+                    try e.command(a, &.{ "sc.exe", "config", name, "start=", if (want) "auto" else "demand" }, .{}, root);
+                if (state.running != want_running)
+                    try e.command(a, &.{ "sc.exe", if (want_running) "start" else "stop", name }, .{}, root);
             },
             .launchd => {
                 const domain = if (system_scope) "system" else blk: {
@@ -583,6 +595,33 @@ test "packages on Windows" {
     try testing.expectEqual(@as(?[]const u8, null), try fx.applyAll());
     for (fx.ran()) |cmd| try testing.expect(!std.mem.startsWith(u8, cmd, "sudo"));
     try testing.expectEqualStrings("choco uninstall -y 7zip", fx.ran()[fx.ran().len - 1]);
+}
+
+test "services on Windows, without sudo" {
+    const checks_mod = @import("checks.zig");
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .service = "scm", .shell = "pwsh" };
+    var fx = try Fixture.init(
+        \\actions:
+        \\  - service: sshd
+        \\    enabled: true
+        \\  - service: Spooler
+        \\    state: stopped
+        \\    enabled: false
+    , windows, &.{}, &.{
+        .{ .argv = "sc.exe query sshd", .stdout = checks_mod.sc_stopped },
+        .{ .argv = "sc.exe qc sshd", .stdout = checks_mod.scConfig("3   DEMAND_START") },
+        .{ .argv = "sc.exe config sshd start= auto" },
+        .{ .argv = "sc.exe start sshd" },
+        .{ .argv = "sc.exe query Spooler", .stdout = checks_mod.sc_running },
+        .{ .argv = "sc.exe qc Spooler", .stdout = checks_mod.scConfig("2   AUTO_START") },
+        .{ .argv = "sc.exe config Spooler start= demand", .code = 5, .stdout = "[SC] ChangeServiceConfig FAILED 5:\r\n\r\nAccess is denied.\r\n" },
+    });
+    defer fx.deinit();
+    try fx.executor.apply(fx.steps[0].action.*);
+    try testing.expectEqualStrings("sc.exe start sshd", fx.ran()[fx.ran().len - 1]);
+    try testing.expectError(error.ApplyFailed, fx.executor.apply(fx.steps[1].action.*));
+    try testing.expectEqualStrings("'sc.exe config Spooler start= demand' exited with 5: Access is denied. (it may need an elevated terminal)", fx.executor.failure.message);
+    for (fx.ran()) |cmd| try testing.expect(!std.mem.startsWith(u8, cmd, "sudo"));
 }
 
 test "failed shell commands are named by their command" {

@@ -21,6 +21,9 @@ A release is published from the section whose heading matches the pushed tag
   `facts.shell` is the default: `sh`, or PowerShell on Windows.
 - `install` and `uninstall` work with winget (by package id) and
   Chocolatey on Windows.
+- `service` manages Windows services (`sc.exe`, selector `windows.scm`).
+  Windows has no sudo: a step that needs administrator rights fails with
+  a hint to run zprov from an elevated terminal.
 - zprov builds for Windows. There, `mode` is ignored, and `owner` and
   `group` are an error.
 

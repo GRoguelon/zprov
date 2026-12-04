@@ -32,6 +32,7 @@ pub const qualifiers = [_]Qualifier{
     .{ .name = "systemd", .kind = .service_manager, .os = linuxish },
     .{ .name = "choco", .kind = .package_manager, .os = &.{.windows} },
     .{ .name = "winget", .kind = .package_manager, .os = &.{.windows} },
+    .{ .name = "scm", .kind = .service_manager, .os = &.{.windows} },
 } ++ distros(&.{
     "debian",   "ubuntu", "linuxmint", "pop",  "fedora",  "rhel",
     "centos",   "rocky",  "almalinux", "arch", "manjaro", "endeavouros",

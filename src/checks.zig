@@ -475,7 +475,7 @@ pub const Checker = struct {
         return .{ .change = .{ .summary = "will run" } };
     }
 
-    pub const ServiceBackend = enum { systemd, launchd, brew };
+    pub const ServiceBackend = enum { systemd, launchd, brew, scm };
 
     pub fn serviceBackend(c: *Checker, selector: @import("platform.zig").Selector, pos: config.Pos) Error!ServiceBackend {
         const name = blk: {
@@ -512,6 +512,23 @@ pub const Checker = struct {
                 if (parsed.len == 0) return c.fail(pos, "brew services does not know '{s}'", .{name});
                 return .{ .running = parsed[0].running, .enabled = parsed[0].loaded };
             },
+            .scm => {
+                if (scope == .user) return c.fail(pos, "'scope: user' is not supported for Windows services", .{});
+                const query = try c.sys.run(c.arena, &.{ "sc.exe", "query", name }, .{});
+                if (query.code == 127) return c.fail(pos, "'sc.exe' is not available on this machine", .{});
+                // ERROR_SERVICE_DOES_NOT_EXIST (1060), cut to its low byte.
+                if (query.code == 1060 & 0xFF) return c.fail(pos, "there is no service named '{s}'", .{name});
+                if (!query.ok()) return c.fail(pos, "'sc.exe query {s}' exited with {?d}", .{ name, query.code });
+                const config_res = try c.sys.run(c.arena, &.{ "sc.exe", "qc", name }, .{});
+                if (!config_res.ok()) return c.fail(pos, "'sc.exe qc {s}' exited with {?d}", .{ name, config_res.code });
+                const state = scField(query.stdout, "STATE") orelse return c.fail(pos, "unexpected output from 'sc.exe query'", .{});
+                const start = scField(config_res.stdout, "START_TYPE") orelse return c.fail(pos, "unexpected output from 'sc.exe qc'", .{});
+                return .{
+                    .running = std.mem.find(u8, state, "RUNNING") != null,
+                    // 0 boot, 1 system, 2 auto; 3 is on demand, 4 disabled.
+                    .enabled = start.len > 0 and start[0] <= '2',
+                };
+            },
             .launchd => {
                 const domain = if (scope == .user) blk: {
                     const id = try c.sys.run(c.arena, &.{ "id", "-u" }, .{});
@@ -530,6 +547,19 @@ pub const Checker = struct {
                 };
             },
         }
+    }
+
+    /// The value of `KEY : value` in `sc.exe` output.
+    fn scField(output: []const u8, key: []const u8) ?[]const u8 {
+        var lines = std.mem.tokenizeAny(u8, output, "\r\n");
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t");
+            if (!std.mem.startsWith(u8, line, key)) continue;
+            const rest = std.mem.trimStart(u8, line[key.len..], " \t");
+            if (rest.len == 0 or rest[0] != ':') continue;
+            return std.mem.trim(u8, rest[1..], " \t");
+        }
+        return null;
     }
 
     fn service(c: *Checker, svc: config.Service) Error!Outcome {
@@ -1009,6 +1039,38 @@ test "services on WSL without systemd" {
     , wsl, &.{}, &.{});
     defer t.deinit();
     try expectSummary(t.outcomes[0], .failed, "systemd is not running in this WSL distro; enable it with '[boot] systemd=true' in /etc/wsl.conf, then run 'wsl --shutdown' from Windows");
+}
+
+pub const sc_running = "\r\nSERVICE_NAME: Spooler\r\n        TYPE               : 110  WIN32_OWN_PROCESS  (interactive)\r\n        STATE              : 4  RUNNING\r\n                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)\r\n";
+pub const sc_stopped = "\r\nSERVICE_NAME: sshd\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        STATE              : 1  STOPPED\r\n";
+pub fn scConfig(comptime start: []const u8) []const u8 {
+    return "[SC] QueryServiceConfig SUCCESS\r\n\r\nSERVICE_NAME: x\r\n        TYPE               : 10  WIN32_OWN_PROCESS\r\n        START_TYPE         : " ++ start ++ "\r\n        ERROR_CONTROL      : 1   NORMAL\r\n";
+}
+
+test "services on Windows" {
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .service = "scm", .shell = "pwsh" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - service: Spooler
+        \\    enabled: true
+        \\  - service: { windows.scm: sshd }
+        \\    enabled: true
+        \\  - service: Nope
+        \\  - service: sshd
+        \\    scope: user
+    , windows, &.{}, &.{
+        .{ .argv = "sc.exe query Spooler", .stdout = sc_running },
+        .{ .argv = "sc.exe qc Spooler", .stdout = scConfig("2   AUTO_START") },
+        .{ .argv = "sc.exe query sshd", .stdout = sc_stopped },
+        .{ .argv = "sc.exe qc sshd", .stdout = scConfig("3   DEMAND_START") },
+        .{ .argv = "sc.exe query Nope", .code = 1060 & 0xFF, .stdout = "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\r\n" },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try testing.expectEqual(Outcome.in_sync, o[0]);
+    try expectSummary(o[1], .change, "start and enable sshd (scm)");
+    try expectSummary(o[2], .failed, "there is no service named 'Nope'");
+    try expectSummary(o[3], .failed, "'scope: user' is not supported for Windows services");
 }
 
 test "services on macOS" {

@@ -116,6 +116,7 @@ pub fn detect(arena: Allocator, os: platform.Os, arch: std.Target.Cpu.Arch, prob
             }
             if (managers.items.len > 0) f.pkg = managers.items[0];
             f.shell = if (probe.findProgram(arena, "pwsh")) "pwsh" else "powershell";
+            f.service = "scm";
         },
         .wsl => unreachable,
     }
@@ -185,7 +186,10 @@ pub fn simulate(arena: Allocator, base: Facts, s: platform.Selector) Allocator.E
                 f.service = "launchd";
             },
             .linux => f.service = "systemd",
-            .windows => f.shell = "powershell",
+            .windows => {
+                f.shell = "powershell";
+                f.service = "scm";
+            },
             .wsl => {},
         }
     }
@@ -513,7 +517,7 @@ test "detect Windows" {
     });
     try testing.expectEqualStrings("winget", f.pkg.?);
     try testing.expectEqualStrings("C:\\Users\\me", f.home);
-    try testing.expect(f.service == null);
+    try testing.expectEqualStrings("scm", f.service.?);
     try testing.expectEqualStrings("powershell", f.shell);
 
     const seven = try detect(arena.allocator(), .windows, .x86_64, FakeProbe{ .programs = &.{"pwsh"} });
