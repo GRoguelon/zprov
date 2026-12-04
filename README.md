@@ -243,7 +243,7 @@ Every action has one type key, plus optional common fields:
 | `file` | A file has this content, mode and owner; or is a link or a directory. |
 | `edit` | Lines exist or are absent, lines are replaced, or a managed block is present in a file. |
 | `delete` | A file or directory is gone. |
-| `run` | A command has run, guarded by `creates`, `skip_if` or `run_if`. |
+| `run` | A command has run, guarded by `creates`, `skip_if` or `run_if`. Strings run with `/bin/sh`, or PowerShell on Windows; `shell:` picks another (`bash`, `pwsh`, `powershell`, `cmd`). |
 | `service` | A service is running or stopped, and enabled or not (systemd, launchd, brew). |
 
 Different names per platform:

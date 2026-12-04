@@ -103,8 +103,8 @@ attributes.
 | `source` | path | | File to copy, relative to the YAML file's directory. |
 | `template` | bool | `false` | Render `content`/`source` as a template. |
 | `target` | path | | Required with `type: link`; only allowed there. |
-| `mode` | quoted octal string | keep / umask | `"0644"`, `"0600"`, `"0755"`. Always quote it. |
-| `owner`, `group` | string | unchanged | |
+| `mode` | quoted octal string | keep / umask | `"0644"`, `"0600"`, `"0755"`. Always quote it. Ignored on Windows. |
+| `owner`, `group` | string | unchanged | Not supported on Windows (an error there). |
 
 Rules:
 
@@ -190,8 +190,10 @@ Ensure a path does not exist.
 
 ### run
 
-Run a command. A string runs through `/bin/sh -c`; a list runs the program
-directly without a shell (each item one argument).
+Run a command. A string runs through a shell: `/bin/sh -c` by default, on
+Windows PowerShell (`facts.shell`: `pwsh` when installed, else
+`powershell`). A list runs the program directly without a shell (each item
+one argument).
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -202,6 +204,7 @@ directly without a shell (each item one argument).
 | `cwd` | path | Working directory. |
 | `env` | mapping | Extra environment variables (`NAME: value`). Templated. |
 | `stdin` | string | Sent to the command's standard input. Templated. |
+| `shell` | `sh` \| `bash` \| `pwsh` \| `powershell` \| `cmd` | Shell for the string command, `skip_if` and `run_if`. Default `facts.shell`. |
 
 Rules:
 
@@ -211,6 +214,11 @@ Rules:
 - `skip_if` and `run_if` also run during `plan`, so they must be read-only.
 - Pass secrets with `stdin:` (or `env:`), never inline in the command line.
 - `skip_if`/`run_if` never receive `stdin`.
+- PowerShell runs with `$ErrorActionPreference = 'Stop'`: a failing cmdlet or
+  a failing last program exits 1. A boolean is not an exit code: write
+  `skip_if: if (-not (Test-Path C:/x)) { exit 1 }`, not `Test-Path C:/x`.
+- `shell: cmd` works only on Windows; the command runs from a temporary
+  `.cmd` script.
 
 ```yaml
 - run: curl -fsSL https://mise.run | sh
@@ -224,6 +232,9 @@ Rules:
 - run: gh auth login --with-token
   stdin: "{{ secrets.github_token }}"
   skip_if: gh auth status
+- run: Set-ItemProperty HKCU:/Console -Name QuickEdit -Value 1
+  platforms: [windows]
+  skip_if: if ((Get-ItemProperty HKCU:/Console).QuickEdit -ne 1) { exit 1 }
 ```
 
 ### service
@@ -379,6 +390,7 @@ Facts (`zprov facts` shows the real values):
 | `facts.pkg` | `brew`, `apt`, `dnf`, `pacman` |
 | `facts.pkg_managers` | `[brew, cask]` |
 | `facts.service` | `launchd`, `systemd` |
+| `facts.shell` | `sh`; on Windows `pwsh` or `powershell` |
 | `facts.hostname`, `facts.user`, `facts.home` | |
 
 ## YAML subset

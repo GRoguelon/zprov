@@ -16,6 +16,15 @@ A release is published from the section whose heading matches the pushed tag
   location also accepts the `.yml` extension.
 - WSL is supported, as Linux with `facts.wsl` set. A `service` action in a
   WSL distro without systemd explains how to enable it.
+- `shell:` on `run` picks the shell for the command, `skip_if` and
+  `run_if`: `sh`, `bash`, `pwsh`, `powershell` or `cmd`. The new
+  `facts.shell` is the default: `sh`, or PowerShell on Windows.
+- zprov builds for Windows. There, `mode` is ignored, and `owner` and
+  `group` are an error.
+
+### Fixed
+
+- Package managers on Windows (`winget.exe`, `choco.exe`) are found.
 
 ## [0.3.0] - 2026-12-03
 

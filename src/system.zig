@@ -4,14 +4,20 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const Shell = @import("shell.zig").Shell;
+const shell_mod = @import("shell.zig");
 
 pub const Kind = enum { file, directory, symlink, other };
 
 pub const Info = struct {
     kind: Kind,
-    /// Permission bits (including setuid/setgid/sticky).
+    /// Permission bits (including setuid/setgid/sticky). Windows has none:
+    /// zprov reports 0o644 for files and 0o755 for directories there.
     mode: u12,
 };
+
+/// Whether the machine has POSIX modes and owners (not Windows).
+pub const has_modes = builtin.os.tag != .windows;
 
 pub const Owner = struct {
     user: []const u8,
@@ -59,6 +65,15 @@ pub const RunResult = struct {
     }
 };
 
+/// A shell command ready to run (see `System.prepareShell`).
+pub const ShellRun = struct {
+    /// The command line given to the shell.
+    command: []const u8,
+    argv: []const []const u8,
+    /// The script written for the command, removed by `finishShell`.
+    script: ?[]const u8 = null,
+};
+
 pub const Error = error{
     /// An unexpected failure; `System.last_error` describes it.
     SystemError,
@@ -82,6 +97,7 @@ pub const System = struct {
         setMode: *const fn (*anyopaque, []const u8, u12) Error!void,
         symlink: *const fn (*anyopaque, Allocator, []const u8, []const u8) Error!void,
         delete: *const fn (*anyopaque, []const u8, bool) Error!void,
+        scratchPath: *const fn (*anyopaque, Allocator, []const u8) Error![]const u8,
         lastError: *const fn (*anyopaque) []const u8,
     };
 
@@ -110,9 +126,25 @@ pub const System = struct {
         return s.vtable.run(s.ptr, arena, argv, options);
     }
 
-    /// Run a command line through `/bin/sh -c`.
-    pub fn shell(s: System, arena: Allocator, command: []const u8, options: RunOptions) Error!RunResult {
-        return s.run(arena, &.{ "/bin/sh", "-c", command }, options);
+    /// Run a command line with `sh`.
+    pub fn shell(s: System, arena: Allocator, sh: Shell, command: []const u8, options: RunOptions) Error!RunResult {
+        const prepared = try s.prepareShell(arena, sh, command);
+        defer s.finishShell(prepared);
+        return s.run(arena, prepared.argv, options);
+    }
+
+    /// The argv that runs `command` with `sh`; for cmd.exe, this writes
+    /// the script it runs. Call `finishShell` once it has run.
+    pub fn prepareShell(s: System, arena: Allocator, sh: Shell, command: []const u8) Error!ShellRun {
+        if (!sh.needsScript()) return .{ .command = command, .argv = try shell_mod.argv(arena, sh, command, null) };
+        const path = try s.vtable.scratchPath(s.ptr, arena, ".cmd");
+        try s.writeFile(arena, path, try shell_mod.script(arena, command), null);
+        return .{ .command = command, .argv = try shell_mod.argv(arena, sh, command, path), .script = path };
+    }
+
+    /// Remove the script `prepareShell` wrote, if any.
+    pub fn finishShell(s: System, prepared: ShellRun) void {
+        if (prepared.script) |path| s.delete(path, false) catch {};
     }
 
     /// Run a program attached to the terminal (it can prompt the user);
@@ -182,6 +214,7 @@ pub const RealSystem = struct {
             .setMode = setMode,
             .symlink = symlink,
             .delete = delete,
+            .scratchPath = scratchPath,
             .lastError = lastError,
         } };
     }
@@ -205,6 +238,18 @@ pub const RealSystem = struct {
         return std.fmt.allocPrint(arena, "{s}/.{s}.zprov-{x}", .{ dir, std.fs.path.basename(path), std.mem.readInt(u64, &bytes, .little) });
     }
 
+    /// A new path in the temporary directory, ending in `ext`.
+    fn scratchPath(ptr: *anyopaque, arena: Allocator, ext: []const u8) Error![]const u8 {
+        const r = self(ptr);
+        const dir = for ([_][]const u8{ "TEMP", "TMP", "TMPDIR" }) |name| {
+            if (r.environ.get(name)) |v| if (v.len > 0) break v;
+        } else if (builtin.os.tag == .windows) "." else "/tmp";
+        var bytes: [8]u8 = undefined;
+        r.io.random(&bytes);
+        const name = try std.fmt.allocPrint(arena, "zprov-{x}{s}", .{ std.mem.readInt(u64, &bytes, .little), ext });
+        return std.fs.path.join(arena, &.{ dir, name });
+    }
+
     fn writeFile(ptr: *anyopaque, arena: Allocator, path: []const u8, data: []const u8, mode: ?u12) Error!void {
         const r = self(ptr);
         const keep_mode = mode orelse if (try info(ptr, path)) |i| (if (i.kind == .file) i.mode else null) else null;
@@ -213,7 +258,7 @@ pub const RealSystem = struct {
         cwd.writeFile(r.io, .{ .sub_path = tmp, .data = data, .flags = .{ .exclusive = true } }) catch |err|
             return r.failOp(err, "write", path);
         errdefer cwd.deleteFile(r.io, tmp) catch {};
-        if (keep_mode) |m| cwd.setFilePermissions(r.io, tmp, .fromMode(m), .{}) catch |err|
+        if (has_modes) if (keep_mode) |m| cwd.setFilePermissions(r.io, tmp, .fromMode(m), .{}) catch |err|
             return r.failOp(err, "set the mode of", path);
         cwd.rename(tmp, cwd, path, r.io) catch |err| return r.failOp(err, "replace", path);
     }
@@ -225,6 +270,7 @@ pub const RealSystem = struct {
     }
 
     fn setMode(ptr: *anyopaque, path: []const u8, mode: u12) Error!void {
+        if (!has_modes) return;
         const r = self(ptr);
         Io.Dir.cwd().setFilePermissions(r.io, path, .fromMode(mode), .{}) catch |err|
             return r.failOp(err, "set the mode of", path);
@@ -297,7 +343,7 @@ pub const RealSystem = struct {
                 .sym_link => .symlink,
                 else => .other,
             },
-            .mode = @truncate(st.permissions.toMode() & 0o7777),
+            .mode = if (has_modes) @truncate(st.permissions.toMode() & 0o7777) else if (st.kind == .directory) 0o755 else 0o644,
         };
     }
 
@@ -478,6 +524,7 @@ pub const FakeSystem = struct {
             .setMode = setMode,
             .symlink = symlink,
             .delete = delete,
+            .scratchPath = scratchPath,
             .lastError = lastError,
         } };
     }
@@ -532,6 +579,12 @@ pub const FakeSystem = struct {
 
     fn runAttached(ptr: *anyopaque, arena: Allocator, argv: []const []const u8) Error!?u8 {
         return (try run(ptr, arena, argv, .{})).code;
+    }
+
+    /// `/tmp/zprov-<n><ext>`, numbered by the commands run so far.
+    fn scratchPath(ptr: *anyopaque, _: Allocator, ext: []const u8) Error![]const u8 {
+        const f = self(ptr);
+        return std.fmt.allocPrint(f.arena, "/tmp/zprov-{d}{s}", .{ f.ran.items.len + 1, ext });
     }
 
     fn writeFile(ptr: *anyopaque, _: Allocator, path: []const u8, data: []const u8, mode: ?u12) Error!void {
@@ -624,19 +677,19 @@ test "real system on this machine" {
     var real: RealSystem = .{ .io = testing.io, .environ = &environ, .gpa = a };
     const s = real.system();
 
-    const echo = try s.shell(a, "echo hi; exit 3", .{});
+    const echo = try s.shell(a, .sh, "echo hi; exit 3", .{});
     try testing.expectEqual(@as(?u8, 3), echo.code);
     try testing.expectEqualStrings("hi\n", echo.stdout);
-    const env = try s.shell(a, "echo $ZPROV_TEST", .{ .env = &.{.{ .name = "ZPROV_TEST", .value = "x" }} });
+    const env = try s.shell(a, .sh, "echo $ZPROV_TEST", .{ .env = &.{.{ .name = "ZPROV_TEST", .value = "x" }} });
     try testing.expectEqualStrings("x\n", env.stdout);
     const missing = try s.run(a, &.{"/nonexistent/zprov-test-program"}, .{});
     try testing.expectEqual(@as(?u8, 127), missing.code);
     const fed = try s.run(a, &.{"cat"}, .{ .stdin = "secret\n" });
     try testing.expectEqualStrings("secret\n", fed.stdout);
-    const fed_env = try s.shell(a, "read v; echo \"$v-$X\"; echo err >&2", .{ .stdin = "in\n", .env = &.{.{ .name = "X", .value = "x" }} });
+    const fed_env = try s.shell(a, .sh, "read v; echo \"$v-$X\"; echo err >&2", .{ .stdin = "in\n", .env = &.{.{ .name = "X", .value = "x" }} });
     try testing.expectEqualStrings("in-x\n", fed_env.stdout);
     try testing.expectEqualStrings("err\n", fed_env.stderr);
-    const attached = try s.shell(a, "echo captured", .{ .interactive = true });
+    const attached = try s.shell(a, .sh, "echo captured", .{ .interactive = true });
     try testing.expectEqualStrings("captured\n", attached.stdout);
     try testing.expectEqual(@as(?u8, 127), (try s.run(a, &.{"/nonexistent/x"}, .{ .stdin = "" })).code);
 
@@ -669,7 +722,7 @@ test "real system reports progress while a command runs" {
         }
     };
     var seen: Seen = .{};
-    const res = try real.system().shell(a, "echo one; sleep 0.3; echo two; echo warn >&2", .{
+    const res = try real.system().shell(a, .sh, "echo one; sleep 0.3; echo two; echo warn >&2", .{
         .watch = .{ .ctx = &seen, .tickFn = Seen.tick, .outputFn = Seen.output },
     });
     try testing.expect(res.ok());

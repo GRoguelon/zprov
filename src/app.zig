@@ -1167,6 +1167,7 @@ test "write facts" {
         \\pkg             apt
         \\pkg_managers    apt, dnf
         \\service         -
+        \\shell           sh
         \\hostname        box
         \\user            me
         \\home            /home/me

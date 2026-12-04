@@ -6,6 +6,7 @@ const config = @import("config.zig");
 const facts_mod = @import("facts.zig");
 const template = @import("template.zig");
 const system = @import("system.zig");
+const Shell = @import("shell.zig").Shell;
 const diff = @import("diff.zig");
 const edit = @import("edit.zig");
 const Text = config.Text;
@@ -271,6 +272,12 @@ pub const Checker = struct {
             },
         }
 
+        // Windows has no permission bits or POSIX owners: `mode` is
+        // ignored there, `owner` and `group` are an error.
+        const windows = c.machine.facts.os == .windows;
+        const mode = if (windows) null else f.mode;
+        if (windows) if (f.owner orelse f.group) |t| return c.fail(t.pos, "'owner' and 'group' are not supported on Windows", .{});
+
         const cur = current orelse {
             const what = switch (f.type) {
                 .file => "file",
@@ -279,7 +286,7 @@ pub const Checker = struct {
             };
             var summary: std.ArrayList(u8) = .empty;
             try summary.print(c.arena, "create {s}", .{what});
-            if (f.mode) |m| try summary.print(c.arena, ", mode {o:0>4}", .{m});
+            if (mode) |m| try summary.print(c.arena, ", mode {o:0>4}", .{m});
             if (content_diff) |d| try summary.print(c.arena, " +{d}", .{d.added});
             return .{ .create = .{ .summary = summary.items, .diff = content_diff } };
         };
@@ -291,7 +298,7 @@ pub const Checker = struct {
             .link => cur.kind == .symlink,
         };
         if (kind_ok) {
-            if (f.mode) |m| if (cur.mode != m)
+            if (mode) |m| if (cur.mode != m)
                 try parts.append(c.arena, try std.fmt.allocPrint(c.arena, "mode {o:0>4} → {o:0>4}", .{ cur.mode, m }));
             if (f.owner != null or f.group != null) {
                 const own = (try c.sys.owner(c.arena, target_path)) orelse return c.fail(f.path.pos, "cannot read the owner of '{s}'", .{target_path});
@@ -403,9 +410,25 @@ pub const Checker = struct {
         return .{ .cwd = if (r.cwd) |cwd| try c.path(cwd) else null, .env = env };
     }
 
-    pub fn runCommand(c: *Checker, cmd: config.Command, options: system.RunOptions) Error!system.RunResult {
+    /// The shell for a `run` action's string commands.
+    pub fn shellFor(c: *Checker, r: config.Run) Shell {
+        return r.shell orelse .fromFact(c.machine.facts.shell);
+    }
+
+    /// Get a string command ready to run with `sh` (see
+    /// `System.prepareShell`).
+    pub fn prepareShell(c: *Checker, sh: Shell, t: Text) Error!system.ShellRun {
+        if (sh == .cmd and c.machine.facts.os != .windows) return c.fail(t.pos, "'shell: cmd' works only on Windows", .{});
+        return c.sys.prepareShell(c.arena, sh, try c.render(t));
+    }
+
+    pub fn runCommand(c: *Checker, cmd: config.Command, sh: Shell, options: system.RunOptions) Error!system.RunResult {
         switch (cmd) {
-            .shell => |t| return c.sys.shell(c.arena, try c.render(t), options),
+            .shell => |t| {
+                const prepared = try c.prepareShell(sh, t);
+                defer c.sys.finishShell(prepared);
+                return c.sys.run(c.arena, prepared.argv, options);
+            },
             .argv => |argv| {
                 const rendered = try c.arena.alloc([]const u8, argv.len);
                 for (argv, rendered) |t, *o| o.* = try c.render(t);
@@ -420,10 +443,10 @@ pub const Checker = struct {
         }
         const options = try c.runOptions(r);
         if (r.skip_if) |cmd| {
-            if ((try c.runCommand(cmd, options)).ok()) return .in_sync;
+            if ((try c.runCommand(cmd, c.shellFor(r), options)).ok()) return .in_sync;
         }
         if (r.run_if) |cmd| {
-            if (!(try c.runCommand(cmd, options)).ok()) return .in_sync;
+            if (!(try c.runCommand(cmd, c.shellFor(r), options)).ok()) return .in_sync;
         }
         if (r.creates == null and r.skip_if == null and r.run_if == null) return .{ .unknown = "will run (no check defined)" };
         return .{ .change = .{ .summary = "will run" } };
@@ -852,6 +875,62 @@ test "run" {
     try testing.expectEqual(Outcome.in_sync, o[5]);
     // Checks ran, the actions themselves did not.
     for (t.fake.ran.items) |cmd| try testing.expect(std.mem.find(u8, cmd, "echo") == null);
+}
+
+test "run with another shell" {
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .shell = "pwsh" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - run: echo a
+        \\    skip_if: if (-not (Test-Path x)) { exit 1 }
+        \\  - run: echo b
+        \\    shell: cmd
+        \\    skip_if: where git
+        \\  - run: echo c
+        \\    shell: bash
+        \\    skip_if: "[ -f x ]"
+    , windows, &.{}, &.{
+        .{ .argv = "/tmp/zprov-2.cmd" },
+        .{ .argv = "bash -c [ -f x ]", .code = 1 },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try expectSummary(o[0], .change, "will run");
+    try testing.expect(std.mem.startsWith(u8, t.fake.ran.items[0], "pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "));
+    try testing.expectEqual(Outcome.in_sync, o[1]);
+    try testing.expect(t.fake.find("/tmp/zprov-2.cmd") == null);
+    try expectSummary(o[2], .change, "will run");
+}
+
+test "files on Windows ignore modes and reject owners" {
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .shell = "pwsh" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - file: C:/Users/me/a
+        \\    content: "a\n"
+        \\    mode: "0600"
+        \\  - file: C:/Users/me/b
+        \\    content: "b\n"
+        \\    mode: "0600"
+        \\  - file: C:/Users/me/c
+        \\    owner: me
+    , windows, &.{.{ .path = "C:/Users/me/a", .content = "a\n", .mode = 0o644 }}, &.{});
+    defer t.deinit();
+    try testing.expectEqual(Outcome.in_sync, t.outcomes[0]);
+    try expectSummary(t.outcomes[1], .create, "create file +1");
+    try expectSummary(t.outcomes[2], .failed, "'owner' and 'group' are not supported on Windows");
+}
+
+test "cmd needs Windows" {
+    var t = try checkOnFake(
+        \\actions:
+        \\  - run: echo b
+        \\    shell: cmd
+        \\    skip_if: where git
+    , mac, &.{}, &.{});
+    defer t.deinit();
+    try expectSummary(t.outcomes[0], .failed, "'shell: cmd' works only on Windows");
+    try testing.expectEqual(@as(usize, 0), t.fake.ran.items.len);
 }
 
 test "services" {

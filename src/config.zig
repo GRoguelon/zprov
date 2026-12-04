@@ -6,6 +6,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const yaml = @import("yaml.zig");
+const Shell = @import("shell.zig").Shell;
 const platform = @import("platform.zig");
 const suggest = @import("suggest.zig");
 
@@ -101,8 +102,8 @@ pub const Edit = struct {
     };
 };
 
-/// A command: a string run through `/bin/sh -c`, or an argv list run
-/// directly.
+/// A command: a string run by a shell (`/bin/sh -c` by default, see
+/// `Shell`), or an argv list run directly.
 pub const Command = union(enum) {
     shell: Text,
     argv: []const Text,
@@ -110,6 +111,9 @@ pub const Command = union(enum) {
 
 pub const Run = struct {
     command: Command,
+    /// Shell for string commands (the command, `skip_if`, `run_if`);
+    /// null means `facts.shell`.
+    shell: ?Shell = null,
     cwd: ?Text = null,
     env: []const EnvVar = &.{},
     /// Skip when this path exists.
@@ -688,8 +692,13 @@ const Decoder = struct {
 
     fn run(d: *Decoder, te: yaml.Entry, rest: []const yaml.Entry) Error!Run {
         var out: Run = .{ .command = try d.command(te.value, "'run' command") };
-        const K = enum { cwd, env, creates, skip_if, run_if, stdin };
+        const K = enum { cwd, env, creates, skip_if, run_if, stdin, shell };
         for (rest) |e| switch (try d.fieldKey(K, e, .run)) {
+            .shell => {
+                const t = try d.text(e.value, "'shell'");
+                out.shell = std.meta.stringToEnum(Shell, t.value) orelse
+                    return d.fail(e.value.pos, "'shell' must be {s}", .{comptime joined(std.meta.fieldNames(Shell))});
+            },
             .cwd => out.cwd = try d.nonEmptyText(e.value, "'cwd'"),
             .env => out.env = try d.env(e.value),
             .creates => out.creates = try d.nonEmptyText(e.value, "'creates'"),
@@ -885,6 +894,13 @@ fn expectConfig(src: []const u8) !TestConfig {
         return err;
     };
     return .{ .arena = arena, .config = config };
+}
+
+test "run shell" {
+    var t = try expectConfig("actions:\n  - run: Get-Date\n    shell: pwsh\n");
+    defer t.deinit();
+    try testing.expectEqual(Shell.pwsh, t.config.profiles[0].actions[0].kind.run.shell.?);
+    try expectInvalid("actions:\n  - run: x\n    shell: zsh\n", 3, 12, "'shell' must be sh, bash, pwsh, powershell or cmd");
 }
 
 fn expectInvalid(src: []const u8, line: usize, col: usize, message: []const u8) !void {

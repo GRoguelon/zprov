@@ -94,6 +94,11 @@ pub const Executor = struct {
     /// Run a command, through `sudo -n` when `root`; fails on a non-zero
     /// exit with the end of its output.
     fn command(e: *Executor, a: config.Action, argv: []const []const u8, options: system.RunOptions, root: bool) Error!void {
+        return e.commandAs(a, argv, null, options, root);
+    }
+
+    /// `command`, named `label` in error messages instead of its argv.
+    fn commandAs(e: *Executor, a: config.Action, argv: []const []const u8, label: ?[]const u8, options: system.RunOptions, root: bool) Error!void {
         var full = argv;
         var opts = options;
         if (e.progress) |p| if (!opts.interactive) {
@@ -116,7 +121,7 @@ pub const Executor = struct {
         if (res.ok()) return;
         const output = std.mem.trim(u8, if (res.stderr.len > 0) res.stderr else res.stdout, " \n");
         const tail = output[(std.mem.findScalarLast(u8, output[0..output.len -| 1], '\n') orelse 0)..];
-        const joined = try std.mem.join(e.arena(), " ", full);
+        const joined = label orelse try std.mem.join(e.arena(), " ", full);
         if (res.code) |code|
             return e.fail(a.pos, "'{s}' exited with {d}{s}{s}", .{ joined, code, if (tail.len > 0) ": " else "", std.mem.trim(u8, tail, " \n") });
         return e.fail(a.pos, "'{s}' was killed by a signal", .{joined});
@@ -265,18 +270,24 @@ pub const Executor = struct {
 
     fn run(e: *Executor, a: config.Action, r: config.Run) Error!void {
         const c = e.checker;
-        const options = c.runOptions(r) catch |err| return e.lift(err);
-        const argv: []const []const u8 = switch (r.command) {
-            .shell => |t| &.{ "/bin/sh", "-c", c.render(t) catch |err| return e.lift(err) },
-            .argv => |list| blk: {
-                const out = try e.arena().alloc([]const u8, list.len);
-                for (list, out) |t, *o| o.* = c.render(t) catch |err| return e.lift(err);
-                break :blk out;
+        var options = c.runOptions(r) catch |err| return e.lift(err);
+        if (r.stdin) |t| options.stdin = c.render(t) catch |err| return e.lift(err);
+        switch (r.command) {
+            .shell => |t| {
+                const sh = c.shellFor(r);
+                const prepared = c.prepareShell(sh, t) catch |err| return e.lift(err);
+                defer e.sys().finishShell(prepared);
+                // sh's argv reads well; the others hide the command
+                // (encoded, or in a script).
+                const label = if (sh == .sh) null else try std.fmt.allocPrint(e.arena(), "{t}: {s}", .{ sh, prepared.command });
+                try e.commandAs(a, prepared.argv, label, options, a.sudo == .always);
             },
-        };
-        var with_input = options;
-        if (r.stdin) |t| with_input.stdin = c.render(t) catch |err| return e.lift(err);
-        try e.command(a, argv, with_input, a.sudo == .always);
+            .argv => |list| {
+                const argv = try e.arena().alloc([]const u8, list.len);
+                for (list, argv) |t, *o| o.* = c.render(t) catch |err| return e.lift(err);
+                try e.command(a, argv, options, a.sudo == .always);
+            },
+        }
     }
 
     fn service(e: *Executor, a: config.Action, svc: config.Service) Error!void {
@@ -540,6 +551,21 @@ test "failed commands report their exit code and output" {
     try testing.expectEqualStrings("'make install' exited with 2: error: missing header", fx.executor.failure.message);
     try testing.expectError(error.ApplyFailed, fx.executor.apply(fx.steps[1].action.*));
     try testing.expectEqualStrings("Homebrew must not run as root; remove 'sudo: true'", fx.executor.failure.message);
+}
+
+test "failed shell commands are named by their command" {
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .shell = "powershell" };
+    var fx = try Fixture.init(
+        \\actions:
+        \\  - run: exit 3
+        \\    shell: cmd
+    , windows, &.{}, &.{
+        .{ .argv = "/tmp/zprov-1.cmd", .code = 3 },
+    });
+    defer fx.deinit();
+    try testing.expectError(error.ApplyFailed, fx.executor.apply(fx.steps[0].action.*));
+    try testing.expectEqualStrings("'cmd: exit 3' exited with 3", fx.executor.failure.message);
+    try testing.expect(fx.fake.find("/tmp/zprov-1.cmd") == null);
 }
 
 test "sudo can be disabled" {

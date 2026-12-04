@@ -75,7 +75,14 @@ pub const Resolver = struct {
                 break :blk r.simple(argv.items, "libsecret ('secret-tool')");
             },
             .command => |cmd| switch (cmd) {
-                .shell => |t| r.simple(&.{ "/bin/sh", "-c", t.value }, "the command"),
+                .shell => |t| blk: {
+                    const prepared = r.sys.prepareShell(r.arena, .fromFact(r.facts.shell), t.value) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => return r.unavailable("{s}", .{r.sys.lastError()}),
+                    };
+                    defer r.sys.finishShell(prepared);
+                    break :blk r.simple(prepared.argv, "the command");
+                },
                 .argv => |list| blk: {
                     const argv = try r.arena.alloc([]const u8, list.len);
                     for (list, argv) |t, *o| o.* = t.value;

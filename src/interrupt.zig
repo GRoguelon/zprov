@@ -96,7 +96,7 @@ test "a command keeps running when zprov gets Ctrl-C" {
     beginStep();
     // The child interrupts its parent (this test), then finishes normally:
     // reading its output survives the signal.
-    const res = try real.system().shell(a, "kill -INT $PPID; sleep 0.2; echo finished", .{});
+    const res = try real.system().shell(a, .sh, "kill -INT $PPID; sleep 0.2; echo finished", .{});
     try testing.expect(requested());
     try testing.expectEqualStrings("finished\n", res.stdout);
 
@@ -107,7 +107,7 @@ test "a command keeps running when zprov gets Ctrl-C" {
         fn output(_: *anyopaque, _: []const u8, _: []const u8) void {}
     };
     var dummy: u8 = 0;
-    const watched = try real.system().shell(a, "echo started; kill -INT $PPID; sleep 0.2; echo finished", .{
+    const watched = try real.system().shell(a, .sh, "echo started; kill -INT $PPID; sleep 0.2; echo finished", .{
         .watch = .{ .ctx = &dummy, .tickFn = Nop.tick, .outputFn = Nop.output },
     });
     endStep();

@@ -23,6 +23,9 @@ pub const Facts = struct {
     /// Every package manager found (`cask` comes with `brew`).
     pkg_managers: []const []const u8 = &.{},
     service: ?[]const u8 = null,
+    /// Shell for string commands: `sh`, or on Windows `pwsh` (PowerShell 7)
+    /// when installed, else `powershell` (Windows PowerShell 5.1).
+    shell: []const u8 = "sh",
     hostname: []const u8 = "",
     user: []const u8 = "",
     home: []const u8 = "",
@@ -112,6 +115,7 @@ pub fn detect(arena: Allocator, os: platform.Os, arch: std.Target.Cpu.Arch, prob
                 if (probe.findProgram(arena, m.program)) try managers.append(arena, m.name);
             }
             if (managers.items.len > 0) f.pkg = managers.items[0];
+            f.shell = if (probe.findProgram(arena, "pwsh")) "pwsh" else "powershell";
         },
         .wsl => unreachable,
     }
@@ -181,7 +185,8 @@ pub fn simulate(arena: Allocator, base: Facts, s: platform.Selector) Allocator.E
                 f.service = "launchd";
             },
             .linux => f.service = "systemd",
-            .windows, .wsl => {},
+            .windows => f.shell = "powershell",
+            .wsl => {},
         }
     }
     const q = s.qualifier orelse return f;
@@ -229,12 +234,14 @@ pub const SystemProbe = struct {
         return true;
     }
 
-    /// Whether `name` is an executable in one of the `PATH` directories.
+    /// Whether `name` is an executable in one of the `PATH` directories
+    /// (`name.exe` on Windows).
     pub fn findProgram(p: SystemProbe, arena: Allocator, name: []const u8) bool {
         const path = p.env("PATH") orelse return false;
+        const file = if (builtin.os.tag == .windows) std.mem.concat(arena, u8, &.{ name, ".exe" }) catch return false else name;
         var dirs = std.mem.tokenizeScalar(u8, path, std.fs.path.delimiter);
         while (dirs.next()) |dir| {
-            const full = std.fs.path.join(arena, &.{ dir, name }) catch return false;
+            const full = std.fs.path.join(arena, &.{ dir, file }) catch return false;
             Io.Dir.cwd().access(p.io, full, .{ .execute = true }) catch continue;
             return true;
         }
@@ -507,6 +514,11 @@ test "detect Windows" {
     try testing.expectEqualStrings("winget", f.pkg.?);
     try testing.expectEqualStrings("C:\\Users\\me", f.home);
     try testing.expect(f.service == null);
+    try testing.expectEqualStrings("powershell", f.shell);
+
+    const seven = try detect(arena.allocator(), .windows, .x86_64, FakeProbe{ .programs = &.{"pwsh"} });
+    try testing.expectEqualStrings("pwsh", seven.shell);
+    try testing.expect(seven.pkg == null);
 }
 
 fn sel(arena: Allocator, text: []const u8) !platform.Selector {
