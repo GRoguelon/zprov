@@ -239,7 +239,7 @@ Every action has one type key, plus optional common fields:
 
 | Action | Ensures |
 |---|---|
-| `install` / `uninstall` | Packages are present / absent (brew, casks, apt, dnf, pacman). |
+| `install` / `uninstall` | Packages are present / absent (brew, casks, apt, dnf, pacman, winget, choco). |
 | `file` | A file has this content, mode and owner; or is a link or a directory. |
 | `edit` | Lines exist or are absent, lines are replaced, or a managed block is present in a file. |
 | `delete` | A file or directory is gone. |

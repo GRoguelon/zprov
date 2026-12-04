@@ -340,20 +340,37 @@ pub const Checker = struct {
     /// read once, so a failing package manager is an error rather than
     /// "not installed" (which would make apply reinstall everything).
     pub fn isInstalled(c: *Checker, mgr: []const u8, name: []const u8, pos: config.Pos) Error!bool {
+        if (std.mem.eql(u8, mgr, "winget")) return c.wingetHas(name, pos);
         const set = c.installed.get(mgr) orelse blk: {
             const listed = try c.listInstalled(mgr, pos);
             try c.installed.put(c.arena, mgr, listed);
             break :blk listed;
         };
-        return set.contains(packageKey(mgr, name));
+        return set.contains(try c.packageKey(mgr, name));
     }
 
     /// The name a package manager lists a package under: Homebrew lists
-    /// `owner/tap/name` as `name`.
-    fn packageKey(mgr: []const u8, name: []const u8) []const u8 {
+    /// `owner/tap/name` as `name`; Chocolatey ignores case.
+    fn packageKey(c: *Checker, mgr: []const u8, name: []const u8) Allocator.Error![]const u8 {
         if (std.mem.eql(u8, mgr, "brew") or std.mem.eql(u8, mgr, "cask"))
             if (std.mem.findScalarLast(u8, name, '/')) |i| return name[i + 1 ..];
+        if (std.mem.eql(u8, mgr, "choco")) return std.ascii.allocLowerString(c.arena, name);
         return name;
+    }
+
+    /// Whether winget has the package with this id. winget's list is a
+    /// table with cut columns, so each id is asked for on its own.
+    fn wingetHas(c: *Checker, id: []const u8, pos: config.Pos) Error!bool {
+        const argv: []const []const u8 = &.{ "winget", "list", "--exact", "--id", id, "--accept-source-agreements", "--disable-interactivity" };
+        const res = try c.sys.run(c.arena, argv, .{});
+        return switch (res.code orelse 255) {
+            0 => true,
+            // APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND (0x8A150014);
+            // exit codes are cut to their low byte.
+            0x14 => false,
+            127 => c.fail(pos, "'winget' is not available on this machine", .{}),
+            else => |code| c.fail(pos, "cannot check '{s}': 'winget list' exited with {d}", .{ id, code }),
+        };
     }
 
     fn listInstalled(c: *Checker, mgr: []const u8, pos: config.Pos) Error!std.StringHashMapUnmanaged(void) {
@@ -368,6 +385,8 @@ pub const Checker = struct {
             &.{ "rpm", "-qa", "--qf", "%{NAME}\n" }
         else if (eql(u8, mgr, "pacman"))
             &.{ "pacman", "-Qq" }
+        else if (eql(u8, mgr, "choco"))
+            &.{ "choco", "list", "--limit-output" }
         else
             return c.fail(pos, "checking packages with {s} is not supported yet", .{mgr});
         const res = try c.sys.run(c.arena, argv, .{});
@@ -396,6 +415,10 @@ pub const Checker = struct {
                 if (!eql(u8, status, "installed")) continue;
                 try set.put(c.arena, pkg, {});
                 try set.put(c.arena, try std.fmt.allocPrint(c.arena, "{s}:{s}", .{ pkg, arch }), {});
+            } else if (eql(u8, mgr, "choco")) {
+                // `<name>|<version>`
+                const bar = std.mem.findScalar(u8, line, '|') orelse continue;
+                try set.put(c.arena, try std.ascii.allocLowerString(c.arena, line[0..bar]), {});
             } else {
                 try set.put(c.arena, line, {});
             }
@@ -827,6 +850,26 @@ test "install on linux package managers" {
     try expectSummary(o[0], .change, "install vim (apt)");
     try testing.expectEqual(Outcome.in_sync, o[1]);
     try expectSummary(o[2], .skipped, "no override for this platform");
+}
+
+test "install on Windows package managers" {
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .pkg = "winget", .pkg_managers = &.{ "winget", "choco" }, .shell = "pwsh" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - install: [Git.Git, Microsoft.PowerToys]
+        \\  - install: { windows.choco: [Firefox, 7zip] }
+        \\  - install: { windows.winget: Odd.Failure }
+    , windows, &.{}, &.{
+        .{ .argv = "winget list --exact --id Git.Git --accept-source-agreements --disable-interactivity", .stdout = "Git  Git.Git  2.47.0  winget\n" },
+        .{ .argv = "winget list --exact --id Microsoft.PowerToys --accept-source-agreements --disable-interactivity", .code = 0x14 },
+        .{ .argv = "choco list --limit-output", .stdout = "chocolatey|2.4.1\r\nfirefox|133.0\r\n" },
+        .{ .argv = "winget list --exact --id Odd.Failure --accept-source-agreements --disable-interactivity", .code = 1 },
+    });
+    defer t.deinit();
+    const o = t.outcomes;
+    try expectSummary(o[0], .change, "install Microsoft.PowerToys (winget)");
+    try expectSummary(o[1], .change, "install 7zip (choco)");
+    try expectSummary(o[2], .failed, "cannot check 'Odd.Failure': 'winget list' exited with 1");
 }
 
 test "install failures" {

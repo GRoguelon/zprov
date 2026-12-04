@@ -257,13 +257,25 @@ pub const Executor = struct {
             if (install) &.{ "dnf", "install", "-y" } else &.{ "dnf", "remove", "-y" }
         else if (eql(u8, mgr, "pacman"))
             if (install) &.{ "pacman", "-S", "--noconfirm", "--needed" } else &.{ "pacman", "-R", "--noconfirm" }
-        else
-            return e.fail(choice.pos, "{s} is not supported yet", .{mgr});
+        else if (eql(u8, mgr, "choco"))
+            if (install) &.{ "choco", "install", "-y", "--no-progress" } else &.{ "choco", "uninstall", "-y" }
+        else if (eql(u8, mgr, "winget")) {
+            // One id per call: winget takes a single query.
+            for (names.items) |id| {
+                const argv: []const []const u8 = if (install)
+                    &.{ "winget", "install", "--exact", "--id", id, "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity" }
+                else
+                    &.{ "winget", "uninstall", "--exact", "--id", id, "--silent", "--accept-source-agreements", "--disable-interactivity" };
+                try e.command(a, argv, .{}, false);
+            }
+            return;
+        } else return e.fail(choice.pos, "{s} is not supported yet", .{mgr});
         const argv = try std.mem.concat(e.arena(), []const u8, &.{ base, names.items });
         const is_brew = eql(u8, mgr, "brew") or eql(u8, mgr, "cask");
         // Homebrew refuses to run as root.
         if (is_brew and a.sudo == .always) return e.fail(a.pos, "Homebrew must not run as root; remove 'sudo: true'", .{});
-        const root = !is_brew and a.sudo != .never;
+        // Windows has no sudo: Chocolatey needs an elevated terminal.
+        const root = !is_brew and a.sudo != .never and c.machine.facts.os != .windows;
         const env: []const system.EnvVar = if (eql(u8, mgr, "apt")) &.{.{ .name = "DEBIAN_FRONTEND", .value = "noninteractive" }} else &.{};
         try e.command(a, argv, .{ .env = env }, root);
     }
@@ -551,6 +563,26 @@ test "failed commands report their exit code and output" {
     try testing.expectEqualStrings("'make install' exited with 2: error: missing header", fx.executor.failure.message);
     try testing.expectError(error.ApplyFailed, fx.executor.apply(fx.steps[1].action.*));
     try testing.expectEqualStrings("Homebrew must not run as root; remove 'sudo: true'", fx.executor.failure.message);
+}
+
+test "packages on Windows" {
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .pkg = "winget", .pkg_managers = &.{ "winget", "choco" }, .shell = "pwsh" };
+    var fx = try Fixture.init(
+        \\actions:
+        \\  - install: [Git.Git, Microsoft.PowerToys]
+        \\  - uninstall: { windows.choco: [7zip, firefox] }
+    , windows, &.{}, &.{
+        .{ .argv = "winget list --exact --id Git.Git --accept-source-agreements --disable-interactivity", .code = 0x14 },
+        .{ .argv = "winget list --exact --id Microsoft.PowerToys --accept-source-agreements --disable-interactivity", .code = 0x14 },
+        .{ .argv = "winget install --exact --id Git.Git --silent --accept-package-agreements --accept-source-agreements --disable-interactivity" },
+        .{ .argv = "winget install --exact --id Microsoft.PowerToys --silent --accept-package-agreements --accept-source-agreements --disable-interactivity" },
+        .{ .argv = "choco list --limit-output", .stdout = "7zip|24.8.0\r\n" },
+        .{ .argv = "choco uninstall -y 7zip" },
+    });
+    defer fx.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try fx.applyAll());
+    for (fx.ran()) |cmd| try testing.expect(!std.mem.startsWith(u8, cmd, "sudo"));
+    try testing.expectEqualStrings("choco uninstall -y 7zip", fx.ran()[fx.ran().len - 1]);
 }
 
 test "failed shell commands are named by their command" {

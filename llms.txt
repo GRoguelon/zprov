@@ -77,6 +77,8 @@ fields besides the common ones. No versions, no upgrades.
     linux.apt: docker.io
     linux.dnf: [docker, docker-compose]
     linux.pacman: docker
+    windows.winget: RedHat.Podman  # winget ids, matched exactly
+    windows.choco: podman-desktop
     default: docker                # any other platform
 - install:
     macos.brew: mas
@@ -86,7 +88,7 @@ fields besides the common ones. No versions, no upgrades.
 
 If no selector matches and there is no `default`, the action is skipped.
 Package selectors may use a package manager (`brew`, `cask`, `apt`, `dnf`,
-`pacman`) or a distro, never a service manager. Package repositories (brew
+`pacman`, `winget`, `choco`) or a distro, never a service manager. Package repositories (brew
 taps, apt sources) have no action: use `file` for the source list and `run`
 for the key or `brew tap`.
 
@@ -272,12 +274,14 @@ for `scope: user`, `/Library/LaunchDaemons/<label>.plist` for `system`).
 Syntax: `os` or `os.qualifier`. Used in `platforms:`, in per-platform
 mappings (`install`, `uninstall`, `service`, secrets) and with `--platform`.
 
-- OS: `macos`, `linux`.
+- OS: `macos`, `linux`, `windows`, `wsl`.
 - macOS qualifiers: `brew`, `cask` (packages), `launchd` (services).
 - Linux qualifiers: `apt`, `dnf`, `pacman` (packages), `systemd`
   (services), distros: `debian`, `ubuntu`, `linuxmint`, `pop`, `fedora`,
   `rhel`, `centos`, `rocky`, `almalinux`, `arch`, `manjaro`, `endeavouros`,
   `opensuse`, `alpine`, `nixos`.
+- Windows qualifiers: `winget`, `choco` (packages). winget is used when both
+  are installed. Chocolatey needs an elevated terminal (there is no sudo).
 - `default`: only as a key in a per-platform mapping, as the fallback.
 - Specificity: distro (`linux.ubuntu`) > manager (`linux.apt`) > OS
   (`linux`) > `default`. Ties go to the first one written.
@@ -387,7 +391,7 @@ Facts (`zprov facts` shows the real values):
 | `facts.distro`, `facts.distro_version`, `facts.distro_like` | `ubuntu`, `24.04`, `debian` (empty on macOS) |
 | `facts.arch` | `arm64`, `x86_64` |
 | `facts.wsl` | `false` (`true` on WSL) |
-| `facts.pkg` | `brew`, `apt`, `dnf`, `pacman` |
+| `facts.pkg` | `brew`, `apt`, `dnf`, `pacman`, `winget`, `choco` |
 | `facts.pkg_managers` | `[brew, cask]` |
 | `facts.service` | `launchd`, `systemd` |
 | `facts.shell` | `sh`; on Windows `pwsh` or `powershell` |
