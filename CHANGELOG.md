@@ -9,6 +9,12 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+### Added
+
+- The configuration is also looked for in `~/.zprov.yaml`, between
+  `./zprov.yaml` and `~/.config/zprov/zprov.yaml`, and every default
+  location also accepts the `.yml` extension.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

@@ -803,7 +803,11 @@ pub fn load(ctx: Context, opts: cli.Options) !?Loaded {
 
 /// An environment variable; empty counts as unset (as XDG specifies).
 fn env(ctx: Context, name: []const u8) ?[]const u8 {
-    const value = ctx.environ.get(name) orelse return null;
+    return envVar(ctx.environ, name);
+}
+
+fn envVar(environ: *const std.process.Environ.Map, name: []const u8) ?[]const u8 {
+    const value = environ.get(name) orelse return null;
     return if (value.len == 0) null else value;
 }
 
@@ -824,8 +828,8 @@ const Source = struct {
     source: []const u8,
 };
 
-/// `-f`, then `$ZPROV_FILE`, then `./zprov.yaml`, then
-/// `$XDG_CONFIG_HOME/zprov/zprov.yaml` (default `~/.config`).
+/// `-f`, then `$ZPROV_FILE`, then the first of `configCandidates` that
+/// exists.
 fn readConfig(ctx: Context, opts: cli.Options) !?Source {
     const explicit = opts.file orelse env(ctx, "ZPROV_FILE");
     if (explicit) |path| {
@@ -841,20 +845,34 @@ fn readConfig(ctx: Context, opts: cli.Options) !?Source {
         return try readFile(ctx, path, true);
     }
 
-    var candidates: [2]?[]const u8 = .{ "zprov.yaml", null };
-    if (env(ctx, "XDG_CONFIG_HOME")) |xdg| {
-        candidates[1] = try std.fs.path.join(ctx.arena, &.{ xdg, "zprov", "zprov.yaml" });
-    } else if (env(ctx, "HOME")) |home| {
-        candidates[1] = try std.fs.path.join(ctx.arena, &.{ home, ".config", "zprov", "zprov.yaml" });
-    }
-    for (candidates) |candidate| {
-        const path = candidate orelse continue;
+    const candidates = try configCandidates(ctx.arena, ctx.environ);
+    for (candidates) |path| {
         if (try readFile(ctx, path, false)) |found| return found;
     }
-    try ctx.stderr.writeAll("zprov: no configuration found (tried ./zprov.yaml");
-    if (candidates[1]) |p| try ctx.stderr.print(" and {s}", .{p});
+    try ctx.stderr.writeAll("zprov: no configuration found (tried");
+    for (candidates, 0..) |path, k| try ctx.stderr.print("{s} {s}", .{ if (k > 0) "," else "", path });
     try ctx.stderr.writeAll("); use -f <path>\n");
     return null;
+}
+
+/// Where the configuration is looked for, in order: `./zprov.yaml`,
+/// `~/.zprov.yaml`, then `$XDG_CONFIG_HOME/zprov/zprov.yaml` (default
+/// `~/.config`), each also with the `.yml` extension.
+fn configCandidates(arena: Allocator, environ: *const std.process.Environ.Map) Allocator.Error![]const []const u8 {
+    var bases: std.ArrayList([]const u8) = .empty;
+    try bases.append(arena, "zprov");
+    const home = envVar(environ, "HOME");
+    if (home) |h| try bases.append(arena, try std.fs.path.join(arena, &.{ h, ".zprov" }));
+    if (envVar(environ, "XDG_CONFIG_HOME")) |xdg| {
+        try bases.append(arena, try std.fs.path.join(arena, &.{ xdg, "zprov", "zprov" }));
+    } else if (home) |h| {
+        try bases.append(arena, try std.fs.path.join(arena, &.{ h, ".config", "zprov", "zprov" }));
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (bases.items) |base| {
+        for ([_][]const u8{ ".yaml", ".yml" }) |ext| try out.append(arena, try std.mem.concat(arena, u8, &.{ base, ext }));
+    }
+    return out.items;
 }
 
 /// Read `path`. A missing file yields null, reported only when `required`.
@@ -979,6 +997,35 @@ test "step status per platform" {
     var out: Io.Writer.Allocating = .init(arena.allocator());
     try describe(&out.writer, actions[1], debian);
     try testing.expectEqualStrings("docker.io (linux.apt)", out.written());
+}
+
+test "configuration lookup order" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("HOME", "/home/me");
+    try expectStrings(&.{
+        "zprov.yaml",                        "zprov.yml",
+        "/home/me/.zprov.yaml",              "/home/me/.zprov.yml",
+        "/home/me/.config/zprov/zprov.yaml", "/home/me/.config/zprov/zprov.yml",
+    }, try configCandidates(a, &environ));
+
+    try environ.put("XDG_CONFIG_HOME", "/xdg");
+    try expectStrings(&.{
+        "zprov.yaml",            "zprov.yml",
+        "/home/me/.zprov.yaml",  "/home/me/.zprov.yml",
+        "/xdg/zprov/zprov.yaml", "/xdg/zprov/zprov.yml",
+    }, try configCandidates(a, &environ));
+
+    try environ.put("HOME", "");
+    try environ.put("XDG_CONFIG_HOME", "");
+    try expectStrings(&.{ "zprov.yaml", "zprov.yml" }, try configCandidates(a, &environ));
+}
+
+fn expectStrings(want: []const []const u8, got: []const []const u8) !void {
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g);
 }
 
 test "step status evaluates when:" {
