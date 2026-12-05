@@ -9,6 +9,8 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 ### Added
 
 - The configuration is also looked for in `~/.zprov.yaml`, between
@@ -28,10 +30,6 @@ A release is published from the section whose heading matches the pushed tag
   Windows, `mode` is ignored, `owner` and `group` are an error, `~/x`
   paths keep their `/`, colors and the live status line work in the
   console, and Ctrl-C behaves as on Unix.
-
-### Fixed
-
-- Package managers on Windows (`winget.exe`, `choco.exe`) are found.
 
 ## [0.3.0] - 2026-12-03
 

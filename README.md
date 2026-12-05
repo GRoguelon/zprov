@@ -45,7 +45,7 @@ binary on your `PATH`:
 | macOS Apple silicon | `zprov-<version>-aarch64-macos.tar.gz` |
 
 ```sh
-version=0.3.0 target=aarch64-macos
+version=0.4.0 target=aarch64-macos
 tar -xzf "zprov-$version-$target.tar.gz"
 install -m 0755 "zprov-$version-$target/zprov" ~/.local/bin/zprov
 zprov version
@@ -57,7 +57,7 @@ On Windows, unzip the archive and put `zprov.exe` in a directory on your
 `PATH`:
 
 ```powershell
-$version = "0.3.0"; $target = "x86_64-windows"
+$version = "0.4.0"; $target = "x86_64-windows"
 Expand-Archive "zprov-$version-$target.zip" -DestinationPath .
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\zprov" | Out-Null
 Copy-Item "zprov-$version-$target\zprov.exe" "$env:LOCALAPPDATA\Programs\zprov\"
@@ -347,7 +347,7 @@ Pass a secret to a command on stdin so it stays out of the process list:
 It's written so an LLM can produce a valid `zprov.yaml`, and it's just as
 useful as a reference for people.
 
-## Limits in v0.3
+## Limits in v0.4
 
 - On Windows: no file modes or owners, no per-user services.
 - No package upgrades or version pinning, no `include:`, no tags, no change
