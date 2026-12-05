@@ -263,7 +263,7 @@ pub const Checker = struct {
                         try parts.append(c.arena, try std.fmt.allocPrint(c.arena, "replace {t} with a link to {s}", .{ cur.kind, target }));
                     } else {
                         const existing = (try c.sys.readLink(c.arena, target_path)) orelse "";
-                        if (!std.mem.eql(u8, existing, target))
+                        if (!system.samePath(c.machine.facts.os == .windows, existing, target))
                             try parts.append(c.arena, try std.fmt.allocPrint(c.arena, "link target {s} → {s}", .{ existing, target }));
                     }
                 } else {
@@ -992,6 +992,18 @@ test "files on Windows ignore modes and reject owners" {
     try testing.expectEqual(Outcome.in_sync, t.outcomes[0]);
     try expectSummary(t.outcomes[1], .create, "create file +1");
     try expectSummary(t.outcomes[2], .failed, "'owner' and 'group' are not supported on Windows");
+}
+
+test "links on Windows match either separator" {
+    const windows: facts_mod.Facts = .{ .os = .windows, .arch = "x86_64", .shell = "pwsh" };
+    var t = try checkOnFake(
+        \\actions:
+        \\  - file: ~/.gitconfig
+        \\    type: link
+        \\    target: ~/dotfiles/gitconfig
+    , windows, &.{.{ .path = "/home/me/.gitconfig", .kind = .symlink, .target = "\\home\\me\\dotfiles\\gitconfig" }}, &.{});
+    defer t.deinit();
+    try testing.expectEqual(Outcome.in_sync, t.outcomes[0]);
 }
 
 test "cmd needs Windows" {

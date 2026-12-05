@@ -191,6 +191,19 @@ pub fn expandHome(arena: Allocator, path: []const u8, home: []const u8) Allocato
     return path;
 }
 
+/// Whether two paths are the same, `/` and `\\` being the same separator on
+/// Windows (which stores a link target with `\\`).
+pub fn samePath(windows: bool, a: []const u8, b: []const u8) bool {
+    if (!windows) return std.mem.eql(u8, a, b);
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        const xs = x == '/' or x == '\\';
+        const ys = y == '/' or y == '\\';
+        if (xs != ys or (!xs and x != y)) return false;
+    }
+    return true;
+}
+
 /// `dir/rest`, with `/` on every platform (Windows accepts it), so paths
 /// keep the separator the configuration uses.
 pub fn joinPath(arena: Allocator, dir: []const u8, rest: []const u8) Allocator.Error![]const u8 {
@@ -685,6 +698,11 @@ test "paths join with /" {
     try testing.expectEqualStrings("/x", try joinPath(a, "/", "x"));
     try testing.expectEqualStrings("x", try joinPath(a, "", "x"));
     try testing.expectEqualStrings("~x", try expandHome(a, "~x", "/home/me"));
+
+    try testing.expect(samePath(true, "C:\\Users\\me/x/y", "C:\\Users\\me\\x\\y"));
+    try testing.expect(!samePath(false, "/a/b", "/a\\b"));
+    try testing.expect(!samePath(true, "C:/a/b", "C:/a/c"));
+    try testing.expect(!samePath(true, "C:/a", "C:/a/"));
 }
 
 test "real system on this machine" {
@@ -795,9 +813,9 @@ test "real system writes, links and deletes" {
 
     const link = try p(a, base, "link");
     try s.symlink(a, file, link);
-    try testing.expectEqualStrings(file, (try s.readLink(a, link)).?);
+    try testing.expect(samePath(!has_modes, file, (try s.readLink(a, link)).?));
     try s.symlink(a, dir, link);
-    try testing.expectEqualStrings(dir, (try s.readLink(a, link)).?);
+    try testing.expect(samePath(!has_modes, dir, (try s.readLink(a, link)).?));
 
     try s.delete(link, false);
     try testing.expect(try s.info(link) == null);
