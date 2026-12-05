@@ -1,0 +1,3 @@
+# Keep LF everywhere, Windows checkouts included: zig fmt and the tests
+# expect it.
+* text=auto eol=lf

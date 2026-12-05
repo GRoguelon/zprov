@@ -187,8 +187,16 @@ pub const System = struct {
 /// Replace a leading `~` or `~/` with `home`.
 pub fn expandHome(arena: Allocator, path: []const u8, home: []const u8) Allocator.Error![]const u8 {
     if (std.mem.eql(u8, path, "~")) return home;
-    if (std.mem.startsWith(u8, path, "~/")) return std.fs.path.join(arena, &.{ home, path[2..] });
+    if (std.mem.startsWith(u8, path, "~/")) return joinPath(arena, home, path[2..]);
     return path;
+}
+
+/// `dir/rest`, with `/` on every platform (Windows accepts it), so paths
+/// keep the separator the configuration uses.
+pub fn joinPath(arena: Allocator, dir: []const u8, rest: []const u8) Allocator.Error![]const u8 {
+    if (dir.len == 0) return rest;
+    const sep = dir[dir.len - 1] == '/' or dir[dir.len - 1] == '\\';
+    return std.mem.concat(arena, u8, &.{ dir, if (sep) "" else "/", rest });
 }
 
 // ---------------------------------------------------------------------------
@@ -668,7 +676,19 @@ test "fake system" {
     try testing.expectEqual(@as(usize, 2), fake.ran.items.len);
 }
 
+test "paths join with /" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("C:\\Users\\me/.gitconfig", try expandHome(a, "~/.gitconfig", "C:\\Users\\me"));
+    try testing.expectEqualStrings("/home/me/x", try expandHome(a, "~/x", "/home/me"));
+    try testing.expectEqualStrings("/x", try joinPath(a, "/", "x"));
+    try testing.expectEqualStrings("x", try joinPath(a, "", "x"));
+    try testing.expectEqualStrings("~x", try expandHome(a, "~x", "/home/me"));
+}
+
 test "real system on this machine" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -700,6 +720,7 @@ test "real system on this machine" {
 }
 
 test "real system reports progress while a command runs" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -750,20 +771,27 @@ test "real system writes, links and deletes" {
         }
     }.join;
 
+    // Windows has no modes: zprov reports fixed ones.
+    const mode = struct {
+        fn of(want: u12, kind: Kind) u12 {
+            return if (has_modes) want else if (kind == .directory) 0o755 else 0o644;
+        }
+    }.of;
+
     const dir = try p(a, base, "x/y");
     try s.makeDir(dir, 0o750);
-    try testing.expectEqual(Info{ .kind = .directory, .mode = 0o750 }, (try s.info(dir)).?);
+    try testing.expectEqual(Info{ .kind = .directory, .mode = mode(0o750, .directory) }, (try s.info(dir)).?);
 
     const file = try p(a, dir, "f");
     try s.writeFile(a, file, "one\n", 0o600);
     try testing.expectEqualStrings("one\n", (try s.readFile(a, file)).?);
-    try testing.expectEqual(@as(u12, 0o600), (try s.info(file)).?.mode);
+    try testing.expectEqual(mode(0o600, .file), (try s.info(file)).?.mode);
     // Rewriting keeps the mode.
     try s.writeFile(a, file, "two\n", null);
     try testing.expectEqualStrings("two\n", (try s.readFile(a, file)).?);
-    try testing.expectEqual(@as(u12, 0o600), (try s.info(file)).?.mode);
+    try testing.expectEqual(mode(0o600, .file), (try s.info(file)).?.mode);
     try s.setMode(file, 0o640);
-    try testing.expectEqual(@as(u12, 0o640), (try s.info(file)).?.mode);
+    try testing.expectEqual(mode(0o640, .file), (try s.info(file)).?.mode);
 
     const link = try p(a, base, "link");
     try s.symlink(a, file, link);
@@ -777,4 +805,26 @@ test "real system writes, links and deletes" {
     try s.delete(try p(a, base, "x"), true);
     try testing.expect(try s.info(dir) == null);
     try s.delete(try p(a, base, "never-existed"), false);
+}
+
+test "real shells on Windows" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ = try std.process.Environ.createMap(testing.environ, a);
+    var real: RealSystem = .{ .io = testing.io, .environ = &environ, .gpa = a };
+    const s = real.system();
+
+    const ps = try s.shell(a, .powershell, "Write-Output \"hi 'there'\"; exit 3", .{});
+    try testing.expectEqual(@as(?u8, 3), ps.code);
+    try testing.expectEqualStrings("hi 'there'", std.mem.trim(u8, ps.stdout, "\r\n"));
+    // A failing cmdlet fails the command.
+    try testing.expectEqual(@as(?u8, 1), (try s.shell(a, .powershell, "Get-Item C:/nonexistent/zprov; Write-Output after", .{})).code);
+    const fed = try s.shell(a, .powershell, "$input | ForEach-Object { \"got $_\" }", .{ .stdin = "x\n" });
+    try testing.expectEqualStrings("got x", std.mem.trim(u8, fed.stdout, "\r\n"));
+
+    const cmd = try s.shell(a, .cmd, "echo \"a & b\"%ZPROV_TEST%&& exit /b 4", .{ .env = &.{.{ .name = "ZPROV_TEST", .value = "!" }} });
+    try testing.expectEqual(@as(?u8, 4), cmd.code);
+    try testing.expectEqualStrings("\"a & b\"!", std.mem.trim(u8, cmd.stdout, " \r\n"));
 }

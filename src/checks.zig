@@ -214,7 +214,7 @@ pub const Checker = struct {
         if (f.content) |body| return if (f.template) try c.renderSource(body.value, body) else body.value;
         const src = f.source orelse return null;
         const src_path = try system.expandHome(c.arena, try c.render(src), c.home);
-        const full = if (std.fs.path.isAbsolute(src_path)) src_path else try std.fs.path.join(c.arena, &.{ c.config_dir, src_path });
+        const full = if (std.fs.path.isAbsolute(src_path)) src_path else try system.joinPath(c.arena, c.config_dir, src_path);
         const body = (try c.sys.readFile(c.arena, full)) orelse return c.fail(src.pos, "source '{s}' does not exist", .{full});
         if (!f.template) return body;
         // Errors inside a source file are reported relative to that file.

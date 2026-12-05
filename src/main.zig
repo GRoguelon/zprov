@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const zprov = @import("zprov");
 const cli = zprov.cli;
@@ -47,13 +48,23 @@ pub fn main(init: std.process.Init) !u8 {
                 // Completion must stay quiet: a broken configuration just
                 // completes nothing.
                 .stderr = if (opts.command == .__complete) &discard.writer else stderr,
-                .out = .{ .color = zprov.style.enabled(opts.color, Io.File.stdout().isTty(init.io) catch false, no_color, term) },
-                .err = .{ .color = zprov.style.enabled(opts.color, Io.File.stderr().isTty(init.io) catch false, no_color, term) },
-                .live = (Io.File.stdout().isTty(init.io) catch false) and
+                .out = .{ .color = zprov.style.enabled(opts.color, ansiTerminal(init.io, .stdout()), no_color, term) },
+                .err = .{ .color = zprov.style.enabled(opts.color, ansiTerminal(init.io, .stderr()), no_color, term) },
+                .live = ansiTerminal(init.io, .stdout()) and
                     !(term != null and std.mem.eql(u8, term.?, "dumb")),
             }, opts);
             return @backingInt(code);
         },
     }
     return @backingInt(cli.ExitCode.ok);
+}
+
+/// Whether `file` is a terminal that understands escape sequences. A
+/// Windows console is switched to them first (Windows Terminal already
+/// is; the older console host is not).
+fn ansiTerminal(io: Io, file: Io.File) bool {
+    if (!(file.isTty(io) catch false)) return false;
+    if (builtin.os.tag != .windows) return true;
+    file.enableAnsiEscapeCodes(io) catch {};
+    return file.supportsAnsiEscapeCodes(io) catch false;
 }

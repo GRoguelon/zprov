@@ -92,9 +92,11 @@ pub const Progress = struct {
     pub fn tick(p: *Progress) void {
         if (!p.active) return;
         p.frame +%= 1;
-        if (resized.swap(false, .acq_rel)) {
+        // Windows has no SIGWINCH: compare the width at every tick.
+        const polled = builtin.os.tag == .windows;
+        if (resized.swap(false, .acq_rel) or polled) {
             const width = if (p.tty) |t| terminalWidth(t) orelse p.width else p.width;
-            return p.resize(width);
+            if (!polled or width != p.width) return p.resize(width);
         }
         // Save the cursor, go to the spinner, write it, restore the cursor.
         p.w.print("\x1b7\r\x1b[{d}C{f}\x1b8", .{ p.spinner_col, p.st.paint(.unknown, frames[p.frame % frames.len]) }) catch {};
@@ -430,6 +432,7 @@ pub fn terminalWidth(file: Io.File) ?usize {
     const ok = switch (builtin.os.tag) {
         .linux => std.os.linux.errno(std.os.linux.ioctl(file.handle, std.os.linux.T.IOCGWINSZ, @intFromPtr(&ws))) == .SUCCESS,
         .macos, .freebsd, .netbsd, .openbsd, .dragonfly => std.c.ioctl(file.handle, std.c.T.IOCGWINSZ, &ws) == 0,
+        .windows => return @import("console.zig").width(file.handle),
         else => false,
     };
     if (!ok or ws.col == 0) return null;

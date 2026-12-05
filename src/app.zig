@@ -104,7 +104,7 @@ fn validate(ctx: Context, opts: cli.Options) !cli.ExitCode {
 /// configuration file's directory (or the current one for stdin).
 fn sourcePath(ctx: Context, config_path: []const u8, src: []const u8) Allocator.Error![]const u8 {
     if (std.fs.path.isAbsolute(src) or std.mem.eql(u8, config_path, "<stdin>")) return src;
-    return std.fs.path.join(ctx.arena, &.{ std.fs.path.dirname(config_path) orelse ".", src });
+    return system.joinPath(ctx.arena, std.fs.path.dirname(config_path) orelse ".", src);
 }
 
 /// Every `source:` file must be readable; templated ones are checked like
@@ -862,11 +862,11 @@ fn configCandidates(arena: Allocator, environ: *const std.process.Environ.Map) A
     var bases: std.ArrayList([]const u8) = .empty;
     try bases.append(arena, "zprov");
     const home = envVar(environ, "HOME");
-    if (home) |h| try bases.append(arena, try std.fs.path.join(arena, &.{ h, ".zprov" }));
+    if (home) |h| try bases.append(arena, try system.joinPath(arena, h, ".zprov"));
     if (envVar(environ, "XDG_CONFIG_HOME")) |xdg| {
-        try bases.append(arena, try std.fs.path.join(arena, &.{ xdg, "zprov", "zprov" }));
+        try bases.append(arena, try system.joinPath(arena, xdg, "zprov/zprov"));
     } else if (home) |h| {
-        try bases.append(arena, try std.fs.path.join(arena, &.{ h, ".config", "zprov", "zprov" }));
+        try bases.append(arena, try system.joinPath(arena, h, ".config/zprov/zprov"));
     }
     var out: std.ArrayList([]const u8) = .empty;
     for (bases.items) |base| {

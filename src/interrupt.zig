@@ -7,14 +7,19 @@
 //! finished rather than cut off. `apply` then stops before the next step.
 //! A second Ctrl-C stops zprov at once, for a command that ignores the
 //! first.
+//!
+//! On Windows a console control handler does the same: the console also
+//! sends Ctrl-C to the step's command.
 const std = @import("std");
 const builtin = @import("builtin");
 const posix = std.posix;
+const console = @import("console.zig");
 
-const supported = switch (builtin.os.tag) {
+const signals = switch (builtin.os.tag) {
     .linux, .macos, .freebsd, .netbsd, .openbsd, .dragonfly => true,
     else => false,
 };
+const windows = builtin.os.tag == .windows;
 
 var requested_flag: std.atomic.Value(bool) = .init(false);
 var previous: posix.Sigaction = undefined;
@@ -25,7 +30,13 @@ pub var clear_line_on_abort: bool = false;
 
 /// Catch Ctrl-C until `endStep`.
 pub fn beginStep() void {
-    if (!supported or installed) return;
+    if (installed) return;
+    if (windows) {
+        console.setCtrlHandler(&handleWindows, true);
+        installed = true;
+        return;
+    }
+    if (!signals) return;
     const act: posix.Sigaction = .{
         .handler = .{ .handler = handle },
         .mask = posix.sigemptyset(),
@@ -37,8 +48,8 @@ pub fn beginStep() void {
 
 /// Restore the default effect of Ctrl-C.
 pub fn endStep() void {
-    if (!supported or !installed) return;
-    posix.sigaction(.INT, &previous, null);
+    if (!installed) return;
+    if (windows) console.setCtrlHandler(&handleWindows, false) else posix.sigaction(.INT, &previous, null);
     installed = false;
 }
 
@@ -60,6 +71,13 @@ fn handle(_: posix.SIG) callconv(.c) void {
     }
 }
 
+/// The first Ctrl-C (or Ctrl-Break) is handled; the second goes on to the
+/// default handler, which ends zprov.
+fn handleWindows(event: u32) callconv(.winapi) c_int {
+    if (event != console.ctrl_c_event and event != console.ctrl_break_event) return 0;
+    return @intFromBool(!requested_flag.swap(true, .acq_rel));
+}
+
 /// Record a Ctrl-C, as the handler does (for tests).
 pub fn request() void {
     requested_flag.store(true, .release);
@@ -73,7 +91,7 @@ pub fn reset() void {
 const testing = std.testing;
 
 test "Ctrl-C during a step is recorded, not fatal" {
-    if (!supported) return error.SkipZigTest;
+    if (!signals) return error.SkipZigTest;
     reset();
     defer reset();
     beginStep();
@@ -83,7 +101,7 @@ test "Ctrl-C during a step is recorded, not fatal" {
 }
 
 test "a command keeps running when zprov gets Ctrl-C" {
-    if (!supported) return error.SkipZigTest;
+    if (!signals) return error.SkipZigTest;
     const system = @import("system.zig");
     reset();
     defer reset();
