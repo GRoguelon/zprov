@@ -40,6 +40,8 @@ binary on your `PATH`:
 | Linux x86_64 | `zprov-<version>-x86_64-linux.tar.gz` |
 | Linux arm64 | `zprov-<version>-aarch64-linux.tar.gz` |
 | WSL | the Linux archive for your CPU |
+| Windows x86_64 | `zprov-<version>-x86_64-windows.zip` |
+| Windows arm64 | `zprov-<version>-aarch64-windows.zip` |
 | macOS Apple silicon | `zprov-<version>-aarch64-macos.tar.gz` |
 
 ```sh
@@ -50,6 +52,23 @@ zprov version
 ```
 
 The Linux binaries are statically linked and run on any distribution.
+
+On Windows, unzip the archive and put `zprov.exe` in a directory on your
+`PATH`:
+
+```powershell
+$version = "0.3.0"; $target = "x86_64-windows"
+Expand-Archive "zprov-$version-$target.zip" -DestinationPath .
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\zprov" | Out-Null
+Copy-Item "zprov-$version-$target\zprov.exe" "$env:LOCALAPPDATA\Programs\zprov\"
+# then add that directory to your user PATH
+zprov version
+```
+
+On Windows, string commands run with PowerShell, packages come from winget
+or Chocolatey, and services are managed with `sc.exe`. There is no sudo:
+run zprov from an elevated terminal for steps that need administrator
+rights. `mode` is ignored and `owner`/`group` are not supported.
 
 ### Shell completion
 
@@ -330,7 +349,7 @@ useful as a reference for people.
 
 ## Limits in v0.3
 
-- macOS, Linux and WSL; native Windows comes later.
+- On Windows: no file modes or owners, no per-user services.
 - No package upgrades or version pinning, no `include:`, no tags, no change
   handlers (restart a service when a file changes).
 - `edit` matches globs, not regular expressions.

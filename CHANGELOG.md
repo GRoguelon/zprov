@@ -24,8 +24,10 @@ A release is published from the section whose heading matches the pushed tag
 - `service` manages Windows services (`sc.exe`, selector `windows.scm`).
   Windows has no sudo: a step that needs administrator rights fails with
   a hint to run zprov from an elevated terminal.
-- zprov builds for Windows. There, `mode` is ignored, and `owner` and
-  `group` are an error.
+- Windows releases (x86_64 and arm64, as `.zip`), tested in CI. On
+  Windows, `mode` is ignored, `owner` and `group` are an error, `~/x`
+  paths keep their `/`, colors and the live status line work in the
+  console, and Ctrl-C behaves as on Unix.
 
 ### Fixed
 

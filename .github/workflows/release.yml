@@ -41,7 +41,12 @@ jobs:
           - { name: x86_64-linux, runner: ubuntu-24.04, target: x86_64-linux-musl }
           - { name: aarch64-linux, runner: ubuntu-24.04-arm, target: aarch64-linux-musl }
           - { name: aarch64-macos, runner: macos-15, target: aarch64-macos }
+          - { name: x86_64-windows, runner: windows-2025, target: x86_64-windows, exe: .exe }
+          - { name: aarch64-windows, runner: windows-11-arm, target: aarch64-windows, exe: .exe }
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -62,12 +67,18 @@ jobs:
         run: |
           dir="zprov-$VERSION-${{ matrix.name }}"
           mkdir "$dir"
-          cp out/bin/zprov README.md LICENSE CHANGELOG.md llms.txt "$dir"/
-          tar -czf "$dir.tar.gz" "$dir"
+          cp "out/bin/zprov${{ matrix.exe }}" README.md LICENSE CHANGELOG.md llms.txt "$dir"/
+          if [ -n "${{ matrix.exe }}" ]; then
+            7z a -tzip "$dir.zip" "$dir"
+          else
+            tar -czf "$dir.tar.gz" "$dir"
+          fi
       - uses: actions/upload-artifact@v6
         with:
           name: zprov-${{ matrix.name }}
-          path: zprov-*.tar.gz
+          path: |
+            zprov-*.tar.gz
+            zprov-*.zip
 
   release:
     name: Publish
@@ -84,7 +95,7 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum zprov-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum zprov-*.tar.gz zprov-*.zip > SHA256SUMS && cat SHA256SUMS
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,4 +107,4 @@ jobs:
             --title "zprov $VERSION" \
             --notes-file dist/notes.md \
             --verify-tag $prerelease \
-            dist/zprov-*.tar.gz dist/SHA256SUMS
+            dist/zprov-*.tar.gz dist/zprov-*.zip dist/SHA256SUMS

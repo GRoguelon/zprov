@@ -283,15 +283,18 @@ mappings (`install`, `uninstall`, `service`, secrets) and with `--platform`.
   (services), distros: `debian`, `ubuntu`, `linuxmint`, `pop`, `fedora`,
   `rhel`, `centos`, `rocky`, `almalinux`, `arch`, `manjaro`, `endeavouros`,
   `opensuse`, `alpine`, `nixos`.
-- Windows qualifiers: `winget`, `choco` (packages), `scm` (services). winget is used when both
-  are installed. Chocolatey needs an elevated terminal (there is no sudo).
+- Windows qualifiers: `winget`, `choco` (packages), `scm` (services).
+  winget is used when both are installed. There is no sudo: Chocolatey and
+  service changes need zprov to run in an elevated terminal.
 - `default`: only as a key in a per-platform mapping, as the fallback.
 - Specificity: distro (`linux.ubuntu`) > manager (`linux.apt`) > OS
   (`linux`) > `default`. Ties go to the first one written.
 - WSL is Linux with `facts.wsl = true`: `linux`, `linux.apt`, … match it;
   `wsl`, `wsl.apt`, `wsl.ubuntu`, … match only WSL. Services need systemd
   (`[boot] systemd=true` in `/etc/wsl.conf`).
-- Native Windows is not supported yet.
+- On Windows, paths may use `/` (`~/AppData/Roaming/x` works), `mode` is
+  ignored, `owner`/`group` are errors, and string commands run with
+  PowerShell.
 
 ## Variables
 
@@ -389,7 +392,7 @@ Facts (`zprov facts` shows the real values):
 
 | Fact | Example |
 |---|---|
-| `facts.os` | `macos`, `linux` |
+| `facts.os` | `macos`, `linux`, `windows` |
 | `facts.os_version` | `15.2` |
 | `facts.distro`, `facts.distro_version`, `facts.distro_like` | `ubuntu`, `24.04`, `debian` (empty on macOS) |
 | `facts.arch` | `arm64`, `x86_64` |
