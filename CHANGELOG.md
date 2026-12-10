@@ -9,6 +9,14 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-10
+
+### Fixed
+
+- `apply` no longer waits for a sudo password when sudo needs none. It used
+  `sudo -v`, which prompts unless every sudoers entry for the user is
+  `NOPASSWD`; it now checks `sudo -n true` first.
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
