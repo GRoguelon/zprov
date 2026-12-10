@@ -22,7 +22,7 @@ pub const Executor = struct {
     sudo_mode: SudoMode = .auto,
     /// Where files are staged before `sudo cp` puts them in place.
     tmp_dir: []const u8 = "/tmp",
-    /// `sudo -v` succeeded once already.
+    /// sudo can run commands without prompting (checked or authenticated).
     sudo_ready: bool = false,
     /// The live status line, on a terminal: commands report their output
     /// to it, and it is hidden while `sudo -v` asks for a password.
@@ -79,11 +79,19 @@ pub const Executor = struct {
         return a.sudo != .never and e.sudo_mode != .never;
     }
 
-    /// Authenticate once (`sudo -v` on the terminal) before the first use.
+    /// Authenticate once before the first use: nothing to do when sudo
+    /// needs no password (`sudo -n true` succeeds), else `sudo -v` on the
+    /// terminal. `sudo -v` alone could still prompt under NOPASSWD, since
+    /// it asks unless every sudoers entry for the user is NOPASSWD.
     fn ensureSudo(e: *Executor, a: config.Action) Error!void {
         if (!e.sudoAllowed(a))
             return e.fail(a.pos, "this action needs root, but sudo is disabled ({s})", .{if (a.sudo == .never) "sudo: false" else "--sudo never"});
         if (e.sudo_ready) return;
+        const probe = e.sys().run(e.arena(), &.{ "sudo", "-n", "true" }, .{}) catch |err| return e.lift(err);
+        if (probe.ok()) {
+            e.sudo_ready = true;
+            return;
+        }
         if (e.progress) |p| p.pause();
         defer if (e.progress) |p| p.@"resume"();
         const code = e.sys().runAttached(e.arena(), &.{ "sudo", "-v" }) catch |err| return e.lift(err);
@@ -485,6 +493,7 @@ test "permission errors retry through sudo" {
         \\    content: x
         \\    sudo: false
     , mac, &.{.{ .path = "/etc", .kind = .directory }}, &.{
+        .{ .argv = "sudo -n true", .code = 1, .stderr = "sudo: a password is required" },
         .{ .argv = "sudo -v" },
         .{ .argv = "sudo -n cp /tmp/zprov-motd /etc/motd" },
         .{ .argv = "sudo -n chmod 0644 /etc/motd" },
@@ -492,9 +501,32 @@ test "permission errors retry through sudo" {
     defer fx.deinit();
     fx.fake.protected = &.{"/etc/"};
     try fx.executor.apply(fx.steps[0].action.*);
-    try testing.expectEqualStrings("sudo -v", fx.ran()[0]);
-    try testing.expectEqualStrings("sudo -n cp /tmp/zprov-motd /etc/motd", fx.ran()[1]);
+    try testing.expectEqualStrings("sudo -n true", fx.ran()[0]);
+    try testing.expectEqualStrings("sudo -v", fx.ran()[1]);
+    try testing.expectEqualStrings("sudo -n cp /tmp/zprov-motd /etc/motd", fx.ran()[2]);
     try testing.expectError(error.ApplyFailed, fx.executor.apply(fx.steps[1].action.*));
+}
+
+test "passwordless sudo does not prompt" {
+    const debian: facts_mod.Facts = .{ .os = .linux, .arch = "x86_64", .pkg = "apt", .pkg_managers = &.{"apt"}, .service = "systemd" };
+    var fx = try Fixture.init(
+        \\actions:
+        \\  - install: [git]
+        \\  - install: [vim]
+    , debian, &.{}, &.{
+        .{ .argv = "dpkg-query -W -f=${Package} ${Architecture} ${Status}\n" },
+        .{ .argv = "sudo -n true" },
+        .{ .argv = "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y git" },
+        .{ .argv = "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y vim" },
+    });
+    defer fx.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try fx.applyAll());
+    var probes: usize = 0;
+    for (fx.ran()) |cmd| {
+        try testing.expect(!std.mem.eql(u8, cmd, "sudo -v"));
+        if (std.mem.eql(u8, cmd, "sudo -n true")) probes += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), probes);
 }
 
 test "packages" {
