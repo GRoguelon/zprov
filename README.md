@@ -95,6 +95,25 @@ zig build -Doptimize=ReleaseSafe     # binary in zig-out/bin/zprov
 zig build test                       # unit tests
 ```
 
+### Docker Sandboxes
+
+zprov is published as a [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
+kit that adds `zprov` to a sandbox:
+
+```sh
+sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:0.4.1
+```
+
+Each tag installs its own zprov version (`latest` follows the newest
+release), so there is no need for `--kit-arg zprov.version=…`. When the
+sandbox is created, before the agent starts, the kit runs
+`zprov -f <workspace>/zprov.yaml apply --yes` if the workspace has a
+`zprov.yaml` (or `zprov.yml`), so the sandbox comes up provisioned.
+
+The kit is published from `kit/` by `.github/workflows/kit.yml` after each
+release. The `sbx-kit-zprov` package on GHCR must be public for `sbx` to
+pull it without logging in.
+
 ## Quick start
 
 Create `zprov.yaml`:
