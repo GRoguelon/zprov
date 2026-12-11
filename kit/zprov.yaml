@@ -1,0 +1,37 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: zprov
+description: Provision a macOS or Linux machine from a single YAML file.
+sourceUrl: https://github.com/GRoguelon/zprov
+licenses: [MIT]
+
+args:
+  version:
+    default: "0.4.1"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    buildArg: ZPROV_VERSION
+
+provides: ["zprov@${{ kit.args.version }}"]
+
+capabilities:
+  # Provision the sandbox from the workspace's zprov.yaml (or zprov.yml),
+  # once when it is created and before the agent starts.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: >-
+            cd "$WORKSPACE_DIR" &&
+            for f in zprov.yaml zprov.yml; do
+            if [ -f "$f" ]; then exec zprov -f "$WORKSPACE_DIR/$f" apply --yes; fi;
+            done
+          description: Apply the workspace's zprov.yaml, if any
+          env: [WORKSPACE_DIR]
+  - type: com.docker.sandbox/agent-context@2
+    config:
+      content: |
+        zprov is installed: it provisions this machine from one YAML file (./zprov.yaml by default, or -f <path>), installing packages, writing and editing files, running commands and managing services, and changing only what is out of sync.
+        If the workspace has a zprov.yaml (or zprov.yml), it was applied when this sandbox was created; after changing it, run `zprov apply -y` again.
+        Run `zprov validate` after editing the YAML, then `zprov plan` to see what would change; `zprov apply -y` applies without asking for confirmation.
+        Other commands: `zprov list` (profiles and actions), `zprov facts` (detected platform), `zprov render <id>` (a file action's template).
+        The full YAML reference is llms.txt in https://github.com/GRoguelon/zprov; zprov rejects unknown keys.
