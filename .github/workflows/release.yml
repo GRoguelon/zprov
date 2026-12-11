@@ -108,3 +108,15 @@ jobs:
             --notes-file dist/notes.md \
             --verify-tag $prerelease \
             dist/zprov-*.tar.gz dist/zprov-*.zip dist/SHA256SUMS
+
+  kit:
+    name: Kit
+    needs: [prepare, release]
+    # The kit's version pattern only accepts X.Y.Z.
+    if: ${{ !contains(needs.prepare.outputs.version, '-') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/kit.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
