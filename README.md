@@ -58,7 +58,7 @@ binary on your `PATH`:
 | macOS Apple silicon | `zprov-<version>-aarch64-macos.tar.gz` |
 
 ```sh
-version=0.4.1 target=aarch64-macos
+version=0.4.2 target=aarch64-macos
 tar -xzf "zprov-$version-$target.tar.gz"
 install -m 0755 "zprov-$version-$target/zprov" ~/.local/bin/zprov
 zprov version
@@ -70,7 +70,7 @@ On Windows, unzip the archive and put `zprov.exe` in a directory on your
 `PATH`:
 
 ```powershell
-$version = "0.4.1"; $target = "x86_64-windows"
+$version = "0.4.2"; $target = "x86_64-windows"
 Expand-Archive "zprov-$version-$target.zip" -DestinationPath .
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\zprov" | Out-Null
 Copy-Item "zprov-$version-$target\zprov.exe" "$env:LOCALAPPDATA\Programs\zprov\"
@@ -114,7 +114,7 @@ zprov is published as a [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/
 kit that adds `zprov` to a sandbox:
 
 ```sh
-sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:0.4.1
+sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:0.4.2
 ```
 
 Each tag installs its own zprov version (`latest` follows the newest

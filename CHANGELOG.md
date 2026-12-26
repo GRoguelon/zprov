@@ -9,6 +9,8 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-25
+
 ### Added
 
 - Releases include `.deb` packages for Linux x86_64 and arm64, with stable
