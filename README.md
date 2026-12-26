@@ -31,7 +31,20 @@ Apply 3 changes? [y/N]
 
 ## Install
 
-Download the archive for your platform from the
+On Debian or Ubuntu, install the latest `.deb` package:
+
+```sh
+f=$(mktemp --suffix=.deb) && curl -fsSL -o "$f" "https://github.com/GRoguelon/zprov/releases/latest/download/zprov_$(dpkg --print-architecture).deb" && chmod 644 "$f" && sudo apt install -y "$f"; rm -f "$f"
+```
+
+On macOS or any other Linux distribution, this installs the latest binary to
+`~/.local/bin` after checking it against `SHA256SUMS`:
+
+```sh
+( repo=GRoguelon/zprov; tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest"); tag=${tag##*/}; v=${tag#v}; t=$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/darwin/macos/'); f="zprov-$v-$t.tar.gz"; u="https://github.com/$repo/releases/download/$tag"; d=$(mktemp -d) && cd "$d" && curl -fsSL -O "$u/$f" -O "$u/SHA256SUMS" && grep " $f\$" SHA256SUMS | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi && tar -xzf "$f" && mkdir -p ~/.local/bin && install -m 0755 "zprov-$v-$t/zprov" ~/.local/bin/zprov && cd / && rm -rf "$d" && ~/.local/bin/zprov version )
+```
+
+Or download the archive for your platform from the
 [Releases](../../releases) page, check it against `SHA256SUMS`, and put the
 binary on your `PATH`:
 
