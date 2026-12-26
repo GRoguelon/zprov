@@ -13,6 +13,9 @@ A release is published from the section whose heading matches the pushed tag
 
 - Releases include `.deb` packages for Linux x86_64 and arm64, with stable
   names (`zprov_amd64.deb`, `zprov_arm64.deb`) for one-line installs.
+- Releases include `install.sh`, which installs the latest binary to
+  `~/.local/bin` after checking it against `SHA256SUMS`:
+  `curl -fsSL https://github.com/GRoguelon/zprov/releases/latest/download/install.sh | sh`.
 
 ## [0.4.1] - 2026-12-10
 
