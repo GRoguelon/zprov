@@ -9,6 +9,11 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+### Added
+
+- Releases include `.deb` packages for Linux x86_64 and arm64, with stable
+  names (`zprov_amd64.deb`, `zprov_arm64.deb`) for one-line installs.
+
 ## [0.4.1] - 2026-12-10
 
 ### Fixed

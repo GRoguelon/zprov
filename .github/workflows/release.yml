@@ -38,8 +38,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: x86_64-linux, runner: ubuntu-24.04, target: x86_64-linux-musl }
-          - { name: aarch64-linux, runner: ubuntu-24.04-arm, target: aarch64-linux-musl }
+          - { name: x86_64-linux, runner: ubuntu-24.04, target: x86_64-linux-musl, deb: amd64 }
+          - { name: aarch64-linux, runner: ubuntu-24.04-arm, target: aarch64-linux-musl, deb: arm64 }
           - { name: aarch64-macos, runner: macos-15, target: aarch64-macos }
           - { name: x86_64-windows, runner: windows-2025, target: x86_64-windows, exe: .exe }
           - { name: aarch64-windows, runner: windows-11-arm, target: aarch64-windows, exe: .exe }
@@ -73,12 +73,47 @@ jobs:
           else
             tar -czf "$dir.tar.gz" "$dir"
           fi
+      - name: Debian package
+        if: matrix.deb
+        run: |
+          # A prerelease (0.5.0-rc.1) becomes 0.5.0~rc.1, which dpkg sorts before 0.5.0.
+          debver="${VERSION/-/\~}"
+          root="deb/zprov_${debver}_${{ matrix.deb }}"
+          install -Dm0755 out/bin/zprov "$root/usr/bin/zprov"
+          install -Dm0644 LICENSE "$root/usr/share/doc/zprov/copyright"
+          install -Dm0644 README.md "$root/usr/share/doc/zprov/README.md"
+          install -Dm0644 CHANGELOG.md "$root/usr/share/doc/zprov/CHANGELOG.md"
+          mkdir "$root/DEBIAN"
+          cat > "$root/DEBIAN/control" <<EOF
+          Package: zprov
+          Version: $debver
+          Architecture: ${{ matrix.deb }}
+          Maintainer: Geoffrey Roguelon
+          Installed-Size: $(du -sk "$root/usr" | cut -f1)
+          Section: admin
+          Priority: optional
+          Homepage: https://github.com/${{ github.repository }}
+          Description: Provision a macOS or Linux machine from a single YAML file
+           zprov checks every step before running it, so applying the same
+           file twice changes nothing the second time.
+          EOF
+          dpkg-deb --build --root-owner-group "$root" .
+          # A stable name for releases/latest/download/, used by the README.
+          cp "zprov_${debver}_${{ matrix.deb }}.deb" "zprov_${{ matrix.deb }}.deb"
+          dpkg-deb --info "zprov_${{ matrix.deb }}.deb"
+      - name: Debian package smoke test
+        if: matrix.deb
+        run: |
+          sudo apt-get install -y "./zprov_${{ matrix.deb }}.deb"
+          [ "$(zprov version)" = "zprov $VERSION" ]
+          sudo apt-get remove -y zprov
       - uses: actions/upload-artifact@v6
         with:
           name: zprov-${{ matrix.name }}
           path: |
             zprov-*.tar.gz
             zprov-*.zip
+            zprov_*.deb
 
   release:
     name: Publish
@@ -95,7 +130,7 @@ jobs:
           merge-multiple: true
       - name: Checksums
         working-directory: dist
-        run: sha256sum zprov-*.tar.gz zprov-*.zip > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum zprov-*.tar.gz zprov-*.zip zprov_*.deb > SHA256SUMS && cat SHA256SUMS
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,7 +142,7 @@ jobs:
             --title "zprov $VERSION" \
             --notes-file dist/notes.md \
             --verify-tag $prerelease \
-            dist/zprov-*.tar.gz dist/zprov-*.zip dist/SHA256SUMS
+            dist/zprov-*.tar.gz dist/zprov-*.zip dist/zprov_*.deb dist/SHA256SUMS
 
   kit:
     name: Kit
