@@ -94,10 +94,14 @@ source <(zprov completion bash)
 
 # zsh, in ~/.zshrc after compinit
 eval "$(zprov completion zsh)"
+
+# fish, in ~/.config/fish/config.fish
+zprov completion fish | source
 ```
 
 For zsh you can instead save `zprov completion zsh` as `_zprov` in a
-directory of your `$fpath`.
+directory of your `$fpath`. For fish, save `zprov completion fish` as
+`~/.config/fish/completions/zprov.fish` to load it on first use.
 
 ### Build from source
 
@@ -197,7 +201,7 @@ out of sync are **changed**.
 | `zprov facts` | Print what zprov detected about this machine (`--json` for JSON). |
 | `zprov render <id>` | Print the rendered content of one `file` action. |
 | `zprov secrets` | Fetch every secret and report which work (masked; `--reveal` shows values). |
-| `zprov completion <shell>` | Print the completion script for `bash` or `zsh`. |
+| `zprov completion <shell>` | Print the completion script for `bash`, `zsh` or `fish`. |
 | `zprov version` | Print the version. |
 
 ### Confirmation

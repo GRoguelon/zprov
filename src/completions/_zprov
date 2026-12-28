@@ -116,7 +116,7 @@ _zprov() {
                 render) _arguments -s : $global $platform $secrets '1:action id:_zprov_ids' && ret=0 ;;
                 secrets) _arguments -s : $global '--reveal[show secret values]' && ret=0 ;;
                 facts) _arguments -s : $global '--json[print the facts as JSON]' && ret=0 ;;
-                completion) _arguments -s : '1:shell:(bash zsh)' && ret=0 ;;
+                completion) _arguments -s : '1:shell:(bash zsh fish)' && ret=0 ;;
                 *) _arguments -s : $global && ret=0 ;;
             esac
             ;;

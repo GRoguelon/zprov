@@ -114,7 +114,7 @@ _zprov() {
             ((npos == 0)) && COMPREPLY=($(compgen -W "$(_zprov_names "$prog" ids)" -- "$cur"))
             ;;
         completion)
-            ((npos == 0)) && COMPREPLY=($(compgen -W "bash zsh" -- "$cur"))
+            ((npos == 0)) && COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur"))
             ;;
     esac
 }
