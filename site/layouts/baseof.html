@@ -12,23 +12,34 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="{{ .Permalink }}">
   <script>
-    // Theme, set before the page is drawn: the visitor's choice from the
-    // header toggle, else the system's, which is then followed live.
+    // Theme, set before the page is drawn. "auto" (the default) follows the
+    // system, live; "light" or "dark" is the visitor's choice from the
+    // footer, kept in localStorage.
     (function () {
       var root = document.documentElement;
       var system = matchMedia("(prefers-color-scheme: dark)");
-      var saved = null;
-      try { saved = localStorage.getItem("theme"); } catch (e) {}
-      function apply(theme) { root.dataset.theme = theme; }
-      apply(saved === "light" || saved === "dark" ? saved : system.matches ? "dark" : "light");
-      system.addEventListener("change", function (e) {
-        var chosen = null;
-        try { chosen = localStorage.getItem("theme"); } catch (err) {}
-        if (!chosen) apply(e.matches ? "dark" : "light");
-      });
+      function choice() {
+        var c = null;
+        try { c = localStorage.getItem("theme"); } catch (e) {}
+        return c === "light" || c === "dark" ? c : "auto";
+      }
+      function apply() {
+        var c = choice();
+        root.dataset.theme = c === "auto" ? (system.matches ? "dark" : "light") : c;
+        root.dataset.themeMode = c;
+      }
+      window.zprovSetTheme = function (c) {
+        try {
+          if (c === "light" || c === "dark") localStorage.setItem("theme", c);
+          else localStorage.removeItem("theme");
+        } catch (e) {}
+        apply();
+      };
+      system.addEventListener("change", apply);
+      apply();
     })();
   </script>
-  <noscript><style>.theme-toggle { display: none; }</style></noscript>
+  <noscript><style>.theme-switch { display: none; }</style></noscript>
   {{- $css := slice (resources.Get "css/main.css") (resources.Get "css/syntax.css") | resources.Concat "css/site.css" | minify | fingerprint }}
   <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
 </head>
@@ -50,24 +61,19 @@
       });
     });
 
-    // Theme toggle in the header: switch, and remember the choice.
+    // Theme switch in the footer: Auto, Light or Dark.
     (function () {
       var root = document.documentElement;
-      var button = document.querySelector(".theme-toggle");
-      if (!button) return;
-      function label() {
-        var next = root.dataset.theme === "dark" ? "light" : "dark";
-        button.setAttribute("aria-label", "Switch to " + next + " theme");
-        button.title = "Switch to " + next + " theme";
+      var buttons = document.querySelectorAll("[data-theme-choice]");
+      function mark() {
+        buttons.forEach(function (b) {
+          b.setAttribute("aria-pressed", String(b.dataset.themeChoice === root.dataset.themeMode));
+        });
       }
-      label();
-      button.addEventListener("click", function () {
-        var theme = root.dataset.theme === "dark" ? "light" : "dark";
-        root.dataset.theme = theme;
-        try { localStorage.setItem("theme", theme); } catch (e) {}
-        label();
+      buttons.forEach(function (b) {
+        b.addEventListener("click", function () { window.zprovSetTheme(b.dataset.themeChoice); mark(); });
       });
-      new MutationObserver(label).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+      mark();
     })();
   </script>
 </body>
