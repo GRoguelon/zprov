@@ -31,6 +31,16 @@ target = "static/llms.txt"
 source = "static"
 target = "static"
 
+# The changelog page (layouts/changelog.html) is built from the repository's
+# CHANGELOG.md, the only place releases are written down.
+[[module.mounts]]
+source = "../CHANGELOG.md"
+target = "assets/changelog.md"
+
+[[module.mounts]]
+source = "assets"
+target = "assets"
+
 [menus]
 [[menus.main]]
 name = "Features"
@@ -45,6 +55,10 @@ name = "Recipes"
 pageRef = "/recipes"
 weight = 3
 [[menus.main]]
+name = "Changelog"
+pageRef = "/changelog"
+weight = 4
+[[menus.main]]
 name = "GitHub"
 url = "https://github.com/GRoguelon/zprov"
-weight = 4
+weight = 5

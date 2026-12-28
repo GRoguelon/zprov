@@ -1,0 +1,42 @@
+{{ define "main" }}
+{{- /* A timeline of releases built from CHANGELOG.md (mounted as
+     assets/changelog.md). Each "## [version] - date" section is one entry;
+     "### Added", "### Changed", … become labels. Only released versions
+     are shown: sections without a date, such as "## [Unreleased]", and the
+     file's introduction are left out. */ -}}
+{{- $raw := (resources.Get "changelog.md").Content | replaceRE "\r\n" "\n" }}
+{{- $sections := after 1 (split $raw "\n## [") }}
+<div class="wrap">
+  <article class="content wide">
+    <h1>{{ .Title }}</h1>
+    <p class="summary">
+      {{ .Description }} Generated from
+      <a href="{{ site.Params.repo }}/blob/main/CHANGELOG.md"><code>CHANGELOG.md</code></a>,
+      which follows <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>.
+    </p>
+
+    <ol class="timeline">
+      {{- range $sections }}
+      {{- $lines := split . "\n" }}
+      {{- with findRESubmatch `^(\d+\.\d+\.\d+\S*)\]\s*-\s*(\d{4}-\d{2}-\d{2})` (index $lines 0) 1 }}
+      {{- $version := index (index . 0) 1 }}
+      {{- $date := index (index . 0) 2 }}
+      {{- $body := delimit (after 1 $lines) "\n" | strings.TrimSpace }}
+      {{- /* A blank line after each label, so the list after it is still
+           Markdown and not part of the label's HTML block. */}}
+      {{- $body = $body | replaceRE `(?m)^###[ \t]+(.+?)[ \t]*$` "<p class=\"kind\" data-kind=\"$1\">$1</p>\n" }}
+      <li class="release" id="v{{ $version }}">
+        <div class="release-head">
+          <h2><a href="{{ site.Params.repo }}/releases/tag/v{{ $version }}">{{ $version }}</a></h2>
+          <time datetime="{{ $date }}">{{ time.AsTime $date | time.Format "January 2, 2006" }}</time>
+        </div>
+        <div class="release-body">
+          {{ $.RenderString (dict "display" "block") $body }}
+        </div>
+      </li>
+      {{- end }}
+      {{- end }}
+    </ol>
+  </article>
+</div>
+{{ end }}

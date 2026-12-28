@@ -260,6 +260,67 @@ pre code { font-size: 0.85rem; }
 .cards li a:hover { border-color: var(--accent); }
 .cards li span { display: block; color: var(--fg-soft); font-size: 0.95rem; margin-top: 0.15rem; }
 
+/* Changelog timeline */
+
+.timeline { list-style: none; margin: 2.5rem 0 0; padding: 0; }
+.release {
+  position: relative;
+  padding: 0 0 2.25rem 2rem;
+  border-left: 2px solid var(--border);
+  margin-left: 0.5rem;
+}
+.release:last-child { border-left-color: transparent; padding-bottom: 0; }
+.release::before {
+  content: "";
+  position: absolute;
+  left: -0.5625rem;
+  top: 0.35rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 2px solid var(--accent);
+}
+.release:first-child::before { background: var(--accent); }
+.release-head { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
+.release-head h2 {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: 700 1.35rem var(--mono);
+}
+.release-head h2 a { color: var(--fg); text-decoration: none; }
+.release-head h2 a:hover { color: var(--accent); }
+.release-head time { color: var(--fg-soft); font-size: 0.95rem; }
+.release-body { margin-top: 0.5rem; }
+.release-body > p:first-child { margin-top: 0.75rem; }
+.release-body ul { margin: 0.4rem 0 1rem; padding-left: 1.2rem; }
+.release-body li { margin: 0.25rem 0; }
+.release-body code { overflow-wrap: anywhere; }
+.kind {
+  display: inline-block;
+  margin: 0.9rem 0 0;
+  padding: 0.05rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border);
+  color: var(--fg-soft);
+}
+.kind[data-kind="Added"] { color: #1a7f37; border-color: #1a7f37; }
+.kind[data-kind="Changed"] { color: #9a6700; border-color: #9a6700; }
+.kind[data-kind="Fixed"] { color: #0969da; border-color: #0969da; }
+.kind[data-kind="Removed"], .kind[data-kind="Deprecated"] { color: #cf222e; border-color: #cf222e; }
+.kind[data-kind="Security"] { color: #8250df; border-color: #8250df; }
+@media (prefers-color-scheme: dark) {
+  .kind[data-kind="Added"] { color: #3fb950; border-color: #3fb950; }
+  .kind[data-kind="Changed"] { color: #d29922; border-color: #d29922; }
+  .kind[data-kind="Fixed"] { color: #58a6ff; border-color: #58a6ff; }
+  .kind[data-kind="Removed"], .kind[data-kind="Deprecated"] { color: #f85149; border-color: #f85149; }
+  .kind[data-kind="Security"] { color: #a371f7; border-color: #a371f7; }
+}
+
 .pager {
   display: flex;
   justify-content: space-between;
