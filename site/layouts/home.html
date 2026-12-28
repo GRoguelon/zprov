@@ -10,10 +10,7 @@
     <div>
       <h1>{{ $p.hero.title }}</h1>
       <p class="lead">{{ .RenderString $p.hero.lead }}</p>
-      <div class="install">
-        <code>{{ site.Params.install }}</code>
-        <button class="copy" type="button" data-copy="{{ site.Params.install }}" data-copied="{{ T "copied" }}">{{ T "copy" }}</button>
-      </div>
+      {{ partial "command.html" site.Params.install }}
       <p class="note">{{ .RenderString $p.hero.note }}</p>
       <div class="actions">
         <a class="button primary" href="{{ "docs/quick-start/" | relLangURL }}">{{ $p.hero.start }}</a>
@@ -65,7 +62,7 @@ Apply 3 changes? [y/N]</pre>
         {{ .RenderString $block $p.sandbox.text }}
       </div>
       <div>
-{{ highlight `sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:latest` "sh" "" }}
+        {{ partial "command.html" "sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:latest" }}
 {{ highlight $p.sandbox.config "yaml" "" }}
       </div>
     </div>

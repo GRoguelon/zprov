@@ -143,7 +143,18 @@ pre code { font-size: 0.85rem; }
     radial-gradient(circle at 2.6rem 50%, #28c840 0.3rem, transparent 0.33rem),
     #161b22;
 }
-.terminal pre { background: none; border: 0; border-radius: 0; margin: 0; color: inherit; }
+.terminal pre {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+  color: inherit;
+  /* Sized so the widest line fits the hero column; narrower screens wrap
+     long lines instead of scrolling. */
+  font-size: 0.72rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .terminal .ok { color: #3fb950; }
 .terminal .chg { color: #d29922; }
 .terminal .skip, .terminal .dim { color: #8b949e; }
@@ -151,36 +162,48 @@ pre code { font-size: 0.85rem; }
 .terminal .del { color: #f85149; }
 .terminal .b { font-weight: 700; }
 
-/* Install command with a copy button */
+/* A command with a copy button (layouts/_partials/command.html). Long
+   commands wrap, with a hanging indent after the prompt, instead of
+   scrolling. */
 
-.install {
+.command {
   display: flex;
   align-items: stretch;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--code-bg);
   overflow: hidden;
+  margin: 0 0 1rem;
 }
-.install code {
+.command code {
   flex: 1;
+  min-width: 0;
   border: 0;
   background: none;
-  padding: 0.8rem 1rem;
-  white-space: nowrap;
-  overflow-x: auto;
+  padding: 0.75rem 1rem 0.75rem 2.1rem;
+  text-indent: -1.1rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
   font-size: 0.85rem;
 }
-.install code::before { content: "$ "; color: var(--fg-soft); user-select: none; }
+.command code::before { content: "$ "; color: var(--fg-soft); user-select: none; }
 .copy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 2.75rem;
   border: 0;
   border-left: 1px solid var(--border);
   background: none;
   color: var(--fg-soft);
-  font: 500 0.85rem var(--sans);
-  padding: 0 1rem;
   cursor: pointer;
 }
 .copy:hover { color: var(--fg); background: var(--bg-soft); }
+.copy .icon-done, .copy.copied .icon-copy { display: none; }
+.copy.copied .icon-done { display: block; }
+.copy.copied { color: var(--accent); }
 
 /* Buttons */
 
@@ -200,14 +223,14 @@ pre code { font-size: 0.85rem; }
 
 .hero {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  gap: 3rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 2.5rem;
   align-items: center;
   padding: 4rem 0 3rem;
 }
 .hero h1 { font-size: clamp(2rem, 4vw, 2.9rem); line-height: 1.15; margin: 0 0 1rem; letter-spacing: -0.02em; }
 .hero .lead { font-size: 1.15rem; color: var(--fg-soft); margin: 0 0 1.75rem; }
-.hero .install { margin-bottom: 0.75rem; }
+.hero .command { margin-bottom: 0.75rem; }
 .hero .note { font-size: 0.875rem; color: var(--fg-soft); margin: 0 0 1.75rem; }
 .hero .actions { display: flex; gap: 0.75rem; flex-wrap: wrap; }
 
@@ -376,14 +399,21 @@ pre code { font-size: 0.85rem; }
   .sidebar li a[aria-current] { background: var(--bg-soft); border-radius: 4px; }
 }
 
-/* Language switch in the header */
+/* Language switch in the header: a button group, like the theme switch */
 
-.lang-switch { display: flex; gap: 0.15rem; font-size: 0.85rem; font-weight: 600; }
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
 .lang-switch a {
   color: var(--fg-soft);
   text-decoration: none;
-  padding: 0.15rem 0.4rem;
-  border-radius: 4px;
+  padding: 0.3rem 0.6rem;
 }
-.lang-switch a:hover { color: var(--fg); }
-.lang-switch a[aria-current] { color: var(--fg); background: var(--bg-soft); border: 1px solid var(--border); }
+.lang-switch a + a { border-left: 1px solid var(--border); }
+.lang-switch a:hover { color: var(--fg); background: var(--bg-soft); }
+.lang-switch a[aria-current] { color: var(--fg); background: var(--bg-soft); }

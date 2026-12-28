@@ -1,0 +1,9 @@
+{{- /* A shell command with a copy button. Pass the command as the context:
+     {{ partial "command.html" site.Params.install }} */ -}}
+<div class="command">
+  <code>{{ . }}</code>
+  <button class="copy" type="button" data-copy="{{ . }}" aria-label="{{ T "copy" }}" title="{{ T "copy" }}" data-label="{{ T "copy" }}" data-copied="{{ T "copied" }}">
+    <svg class="icon-copy" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></g></svg>
+    <svg class="icon-done" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+</div>

@@ -56,14 +56,20 @@
   </main>
   {{ partial "footer.html" . }}
   <script>
-    // Copy buttons: <button class="copy" data-copy="text" data-copied="label">.
+    // Copy buttons (layouts/_partials/command.html): copy data-copy, then
+    // show a check mark and the data-copied label for a moment.
     document.addEventListener("click", function (e) {
       var b = e.target.closest(".copy");
       if (!b || !navigator.clipboard) return;
       navigator.clipboard.writeText(b.dataset.copy).then(function () {
-        var label = b.textContent;
-        b.textContent = b.dataset.copied || "Copied";
-        setTimeout(function () { b.textContent = label; }, 1500);
+        b.classList.add("copied");
+        b.setAttribute("aria-label", b.dataset.copied);
+        b.title = b.dataset.copied;
+        setTimeout(function () {
+          b.classList.remove("copied");
+          b.setAttribute("aria-label", b.dataset.label);
+          b.title = b.dataset.label;
+        }, 1500);
       });
     });
 
