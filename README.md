@@ -393,7 +393,7 @@ Pass a secret to a command on stdin so it stays out of the process list:
 It's written so an LLM can produce a valid `zprov.yaml`, and it's just as
 useful as a reference for people.
 
-## Limits in v0.4
+## Limits in v0.5
 
 - On Windows: no file modes or owners, no per-user services.
 - No package upgrades or version pinning, no `include:`, no tags, no change
