@@ -5,7 +5,7 @@
     <div>
       <h1>Every fresh machine, ready in one command.</h1>
       <p class="lead">
-        zprov provisions a macOS or Linux machine from a single YAML file. It
+        zprov provisions a macOS, Linux or WSL machine from a single YAML file. It
         checks every step first, shows you a plan with file diffs, and changes
         only what is out of sync, so you can run it on every new AI sandbox,
         dev container, CI runner or laptop.
@@ -14,7 +14,7 @@
         <code>{{ site.Params.install }}</code>
         <button class="copy" type="button" data-copy="{{ site.Params.install }}">Copy</button>
       </div>
-      <p class="note">macOS, any Linux distribution and WSL. Checks the download against <code>SHA256SUMS</code> and installs to <code>~/.local/bin</code>. <a href="{{ "docs/install/" | relURL }}">Other ways to install</a>.</p>
+      <p class="note">macOS, any Linux distribution and WSL; Windows is <a href="{{ "docs/install/#supported-platforms" | relURL }}">experimental</a>. Checks the download against <code>SHA256SUMS</code> and installs to <code>~/.local/bin</code>. <a href="{{ "docs/install/" | relURL }}">Other ways to install</a>.</p>
       <div class="actions">
         <a class="button primary" href="{{ "docs/quick-start/" | relURL }}">Get started</a>
         <a class="button" href="{{ "recipes/" | relURL }}">Browse recipes</a>

@@ -68,6 +68,10 @@ WSL runs the Linux binary and is Linux to zprov, with `facts.wsl` set:
 matches only WSL. Services need systemd, which a WSL distro runs only with
 `[boot] systemd=true` in `/etc/wsl.conf`.
 
+Windows support is experimental. There, strings run with PowerShell,
+packages come from winget or Chocolatey, and services use `sc.exe`; see
+[Install](../install/#windows-experimental) for its limits.
+
 ## Every field
 
 The [full reference](../../llms.txt) lists every field of every action, with

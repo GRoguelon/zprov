@@ -47,6 +47,9 @@ drift check in scripts.
 
 ## One file, every platform
 
+zprov runs on **macOS**, **Linux** (any distribution) and **WSL**.
+**Windows** support is experimental.
+
 Package and service names can differ per platform, in the same action. The
 most specific selector wins: `linux.ubuntu` before `linux.apt` before
 `linux` before `default`.
@@ -64,6 +67,8 @@ most specific selector wins: `linux.ubuntu` before `linux.apt` before
 - **Services:** systemd, launchd, `brew services` and Windows services.
 - **WSL** is Linux to zprov, with `facts.wsl` set and its own `wsl`
   selectors.
+- **Windows** support is experimental: winget, Chocolatey, PowerShell
+  and Windows services work, with the limits listed below.
 - `zprov plan --platform linux.apt` previews the plan for another platform
   from your own machine.
 
@@ -110,4 +115,5 @@ linked and run on any distribution.
 - `edit` matches globs, not regular expressions.
 - Removing an action from the file doesn't undo it: use `uninstall` or
   `delete`.
-- On Windows: no file modes or owners, no per-user services.
+- On Windows, which is experimental: no file modes or owners, no per-user
+  services.

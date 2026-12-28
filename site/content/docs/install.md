@@ -1,8 +1,21 @@
 ---
 title: Install
-description: One command on macOS, Linux and WSL, or a .deb package, or a release archive.
+description: One command on macOS, Linux and WSL, or a .deb package, or a release archive. Windows support is experimental.
 weight: 10
 ---
+
+## Supported platforms
+
+| Platform | Status |
+|---|---|
+| macOS (Apple silicon) | Supported |
+| Linux x86_64 and arm64, any distribution | Supported |
+| WSL | Supported, as Linux |
+| Windows x86_64 and arm64 | Experimental |
+
+Windows support is **experimental**: expect rough edges, and behaviour
+that may change between releases. Please
+[report what breaks](https://github.com/GRoguelon/zprov/issues).
 
 ## macOS, Linux and WSL
 
@@ -38,13 +51,13 @@ Download the archive for your platform from the
 | Linux x86_64 | `zprov-<version>-x86_64-linux.tar.gz` |
 | Linux arm64 | `zprov-<version>-aarch64-linux.tar.gz` |
 | WSL | the Linux archive for your CPU |
-| Windows x86_64 | `zprov-<version>-x86_64-windows.zip` |
-| Windows arm64 | `zprov-<version>-aarch64-windows.zip` |
+| Windows x86_64 (experimental) | `zprov-<version>-x86_64-windows.zip` |
+| Windows arm64 (experimental) | `zprov-<version>-aarch64-windows.zip` |
 | macOS Apple silicon | `zprov-<version>-aarch64-macos.tar.gz` |
 
 The Linux binaries are statically linked and run on any distribution.
 
-## Windows
+## Windows (experimental)
 
 Unzip the archive and put `zprov.exe` in a directory on your `PATH`:
 

@@ -5,7 +5,7 @@
 - title: A plan with diffs
   text: "`zprov plan` shows each step and every file diff, like OpenTofu, and never touches the machine."
 - title: One file, every platform
-  text: Per-platform package names and steps for Homebrew, apt, dnf, pacman, winget and Chocolatey, with WSL support.
+  text: Per-platform package names and steps for Homebrew, apt, dnf, pacman, winget and Chocolatey. macOS, Linux and WSL are supported; Windows is experimental.
 - title: Profiles and templates
   text: Profiles extend each other; variables, facts and a small Jinja-like syntax fill in files and commands.
 - title: Secrets from your password manager

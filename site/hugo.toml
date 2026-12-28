@@ -7,7 +7,7 @@ disableKinds = ["taxonomy", "term", "rss"]
 enableGitInfo = false
 
 [params]
-description = "Provision a macOS or Linux machine from a single YAML file, with checks, plans and diffs, templates, profiles and password-manager secrets. One static binary."
+description = "Provision a macOS, Linux or WSL machine from a single YAML file, with checks, plans and diffs, templates, profiles and password-manager secrets. One static binary."
 repo = "https://github.com/GRoguelon/zprov"
 install = "curl -fsSL https://github.com/GRoguelon/zprov/releases/latest/download/install.sh | sh"
 

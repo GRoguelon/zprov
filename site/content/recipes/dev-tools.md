@@ -29,7 +29,8 @@ actions:
 ```
 
 - The first action installs the same five packages everywhere.
-- Podman has its own name on Windows (a winget id), and comes from each
+- Podman has its own name on Windows (a winget id; Windows support is
+  experimental), and comes from each
   package manager elsewhere.
 - The casks are for macOS only; `default: ~` means nothing elsewhere, so
   Linux skips the action instead of failing.
