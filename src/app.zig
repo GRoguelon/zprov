@@ -856,11 +856,12 @@ fn readConfig(ctx: Context, opts: cli.Options) !?Source {
 }
 
 /// Where the configuration is looked for, in order: `./zprov.yaml`,
-/// `~/.zprov.yaml`, then `$XDG_CONFIG_HOME/zprov/zprov.yaml` (default
+/// `./.zprov.yaml`, `~/.zprov.yaml`, then `$XDG_CONFIG_HOME/zprov/zprov.yaml` (default
 /// `~/.config`), each also with the `.yml` extension.
 fn configCandidates(arena: Allocator, environ: *const std.process.Environ.Map) Allocator.Error![]const []const u8 {
     var bases: std.ArrayList([]const u8) = .empty;
     try bases.append(arena, "zprov");
+    try bases.append(arena, ".zprov");
     const home = envVar(environ, "HOME");
     if (home) |h| try bases.append(arena, try system.joinPath(arena, h, ".zprov"));
     if (envVar(environ, "XDG_CONFIG_HOME")) |xdg| {
@@ -1007,6 +1008,7 @@ test "configuration lookup order" {
     try environ.put("HOME", "/home/me");
     try expectStrings(&.{
         "zprov.yaml",                        "zprov.yml",
+        ".zprov.yaml",                       ".zprov.yml",
         "/home/me/.zprov.yaml",              "/home/me/.zprov.yml",
         "/home/me/.config/zprov/zprov.yaml", "/home/me/.config/zprov/zprov.yml",
     }, try configCandidates(a, &environ));
@@ -1014,13 +1016,14 @@ test "configuration lookup order" {
     try environ.put("XDG_CONFIG_HOME", "/xdg");
     try expectStrings(&.{
         "zprov.yaml",            "zprov.yml",
+        ".zprov.yaml",           ".zprov.yml",
         "/home/me/.zprov.yaml",  "/home/me/.zprov.yml",
         "/xdg/zprov/zprov.yaml", "/xdg/zprov/zprov.yml",
     }, try configCandidates(a, &environ));
 
     try environ.put("HOME", "");
     try environ.put("XDG_CONFIG_HOME", "");
-    try expectStrings(&.{ "zprov.yaml", "zprov.yml" }, try configCandidates(a, &environ));
+    try expectStrings(&.{ "zprov.yaml", "zprov.yml", ".zprov.yaml", ".zprov.yml" }, try configCandidates(a, &environ));
 }
 
 fn expectStrings(want: []const []const u8, got: []const []const u8) !void {

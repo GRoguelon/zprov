@@ -101,7 +101,8 @@ pub const usage =
     \\
     \\Global options:
     \\  -f, --file <path>         Configuration file, - for stdin (default: ./zprov.yaml,
-    \\                            ~/.zprov.yaml, ~/.config/zprov/zprov.yaml, or .yml)
+    \\                            ./.zprov.yaml, ~/.zprov.yaml,
+    \\                            ~/.config/zprov/zprov.yaml, or .yml)
     \\  -p, --profile <name>      Profile to apply, repeatable (default: default)
     \\      --var <key=value>     Override a variable, repeatable
     \\      --color <when>        auto | always | never (honours NO_COLOR)
