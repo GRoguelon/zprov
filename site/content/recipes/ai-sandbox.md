@@ -87,4 +87,5 @@ as success, so the setup step doesn't fail on a fresh machine.
 
 Point the agent at the [full reference](../../llms.txt): it describes every
 field with its rules and pitfalls, so an LLM can write a valid file. Have it
-run `zprov validate` and `zprov plan` before `zprov apply`.
+run `zprov validate` and `zprov plan` before `zprov apply`. See
+[Use with LLMs](../../docs/llms/) for a prompt and agent instructions.

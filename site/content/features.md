@@ -96,7 +96,8 @@ step. Values are masked as `••••••` in all output, diffs included.
   references without touching the machine or a password manager. Unknown
   keys are errors, with a "did you mean" suggestion.
 - [`llms.txt`](../llms.txt) describes every field with its rules and
-  pitfalls, so an LLM can write a valid configuration.
+  pitfalls, so an LLM can write a valid configuration. See
+  [Use with LLMs](../docs/llms/).
 - A [Docker Sandboxes kit](../recipes/ai-sandbox/) provisions AI sandboxes
   before the agent starts.
 - Shell completion for bash, zsh and fish completes profiles, action ids
