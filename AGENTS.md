@@ -1,3 +1,24 @@
+## Website
+
+The website in `site/` (Hugo, published to GitHub Pages) documents zprov.
+It must always match the code.
+
+- A change people can see updates the website in the same pull request:
+  commands, options, configuration fields, actions, platforms,
+  installation, defaults, exit codes, limits. Update the page in
+  `site/content/docs/`, and the features page, home page
+  (`site/layouts/home.html`, `site/data/features.yaml`) and recipes
+  wherever they mention it.
+- The docs repeat the README and `llms.txt`. When either changes, make the
+  same change on the website, and the other way round.
+- Recipes must stay valid: run `zprov validate` on every recipe's YAML you
+  add or change.
+- Build the site before committing: `hugo --source site --panicOnWarning`
+  must pass with no warnings. Preview it with `hugo server --source site`
+  at http://localhost:1313/.
+- In the pull request body, list the website pages you updated, or say why
+  none needed to change.
+
 ## Git and GitHub
 
 ### Branches
