@@ -239,10 +239,11 @@ Action ids are the `id:` you give an action, or `<profile>#<n>` (shown by
 1. `-f <path>`
 2. `$ZPROV_FILE`
 3. `./zprov.yaml`
-4. `~/.zprov.yaml`
-5. `$XDG_CONFIG_HOME/zprov/zprov.yaml` (default `~/.config/zprov/zprov.yaml`)
+4. `./.zprov.yaml`
+5. `~/.zprov.yaml`
+6. `$XDG_CONFIG_HOME/zprov/zprov.yaml` (default `~/.config/zprov/zprov.yaml`)
 
-Each of 3–5 is also tried with the `.yml` extension, right after `.yaml`.
+Each of 3–6 is also tried with the `.yml` extension, right after `.yaml`.
 
 `$ZPROV_PROFILE` selects profiles (comma-separated) when `-p` isn't given.
 
