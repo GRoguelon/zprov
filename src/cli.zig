@@ -20,7 +20,7 @@ pub const Command = enum {
     /// Hidden: names for shell completion, one per line.
     __complete,
 };
-pub const Shell = enum { bash, zsh };
+pub const Shell = enum { bash, zsh, fish };
 /// What `__complete` lists.
 pub const Completable = enum { profiles, ids, vars, platforms };
 pub const Color = @import("style.zig").Mode;
@@ -95,7 +95,7 @@ pub const usage =
     \\  facts               Print detected platform facts
     \\  render <id>         Render a file action's template
     \\  secrets             Check secret resolution
-    \\  completion <shell>  Print a completion script (bash, zsh)
+    \\  completion <shell>  Print a completion script (bash, zsh, fish)
     \\  version             Print the version
     \\  help                Print this help
     \\
@@ -625,8 +625,8 @@ test "completion commands" {
         try testing.expectEqual(Completable.ids, o.completable);
         try testing.expectEqualStrings("work", o.profiles[0]);
     }
-    try expectUsage(&.{"completion"}, "'completion' expects a shell (bash, zsh)");
-    try expectUsage(&.{ "completion", "fish" }, "unsupported shell 'fish' (expected bash, zsh)");
+    try expectUsage(&.{"completion"}, "'completion' expects a shell (bash, zsh, fish)");
+    try expectUsage(&.{ "completion", "tcsh" }, "unsupported shell 'tcsh' (expected bash, zsh, fish)");
     try expectUsage(&.{ "__complete", "x" }, "'__complete' expects one of profiles, ids, vars, platforms");
     try expectUsage(&.{ "completion", "bash", "-y" }, "option '--yes' is not valid with 'completion'");
 }

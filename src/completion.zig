@@ -9,6 +9,7 @@ pub fn script(shell: cli.Shell) []const u8 {
     return switch (shell) {
         .bash => @embedFile("completions/zprov.bash"),
         .zsh => @embedFile("completions/_zprov"),
+        .fish => @embedFile("completions/zprov.fish"),
     };
 }
 
@@ -28,6 +29,7 @@ const testing = std.testing;
 test "scripts are embedded" {
     try testing.expect(std.mem.indexOf(u8, script(.bash), "complete -F _zprov zprov") != null);
     try testing.expect(std.mem.startsWith(u8, script(.zsh), "#compdef zprov\n"));
+    try testing.expect(std.mem.indexOf(u8, script(.fish), "complete -c zprov") != null);
 }
 
 test "platform values all parse" {

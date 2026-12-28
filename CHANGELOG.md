@@ -9,6 +9,12 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+### Added
+
+- Shell completion for fish: `zprov completion fish`. Like bash and zsh, it
+  completes commands and options, and profiles, action ids and variable
+  names from the configuration.
+
 ## [0.4.2] - 2026-12-25
 
 ### Added
