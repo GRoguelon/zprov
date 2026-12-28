@@ -1,0 +1,3 @@
+# Used by `hugo server` (the development environment): serve the site at
+# http://localhost:1313/ instead of under /zprov/ as on GitHub Pages.
+baseURL = "http://localhost:1313/"
