@@ -10,8 +10,6 @@
     <div>
       <h1>{{ $p.hero.title }}</h1>
       <p class="lead">{{ .RenderString $p.hero.lead }}</p>
-      {{ partial "command.html" site.Params.install }}
-      <p class="note">{{ .RenderString $p.hero.note }}</p>
       <div class="actions">
         <a class="button primary" href="{{ "docs/quick-start/" | relLangURL }}">{{ $p.hero.start }}</a>
         <a class="button" href="{{ "recipes/" | relLangURL }}">{{ $p.hero.recipes }}</a>
@@ -35,6 +33,10 @@
 <span class="b">Plan:</span> 3 to change, 0 unknown, 1 up to date, 1 skipped
 
 Apply 3 changes? [y/N]</pre>
+    </div>
+    <div class="hero-install">
+      {{ partial "command.html" site.Params.install }}
+      <p class="note">{{ .RenderString $p.hero.note }}</p>
     </div>
   </section>
 
