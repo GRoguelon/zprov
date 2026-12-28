@@ -7,10 +7,18 @@ It must always match the code.
   commands, options, configuration fields, actions, platforms,
   installation, defaults, exit codes, limits. Update the page in
   `site/content/docs/`, and the features page, home page
-  (`site/layouts/home.html`, `site/data/features.yaml`) and recipes
-  wherever they mention it.
+  (`site/content/_index.md`) and recipes wherever they mention it.
 - The docs repeat the README and `llms.txt`. When either changes, make the
   same change on the website, and the other way round.
+- The website is in English (the source), Spanish (Mexico) and French.
+  Every change to an English page is made in its translations in the same
+  pull request: `page.md` has `page.es-mx.md` and `page.fr.md` next to it.
+  Interface text is in `site/i18n/en.yaml`, `es-mx.yaml` and `fr.yaml`;
+  menus are in `site/hugo.toml`. The changelog page and `llms.txt` are
+  English only.
+- In translations, code, YAML, commands, file names and program output
+  stay as in English; only prose and `# comments` are translated. Keep the
+  explicit heading ids (`{#supported-platforms}`) that links rely on.
 - Recipes must stay valid: run `zprov validate` on every recipe's YAML you
   add or change.
 - Build the site before committing: `hugo --source site --panicOnWarning`
