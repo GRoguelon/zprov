@@ -201,6 +201,8 @@ pre code { font-size: 0.85rem; }
   cursor: pointer;
 }
 .copy:hover { color: var(--fg); background: var(--bg-soft); }
+.copy:focus { outline: none; }
+.copy:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .copy .icon-done, .copy.copied .icon-copy { display: none; }
 .copy.copied .icon-done { display: block; }
 .copy.copied { color: var(--accent); }
@@ -223,7 +225,7 @@ pre code { font-size: 0.85rem; }
 
 .hero {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr);
   gap: 2.5rem;
   align-items: center;
   padding: 4rem 0 3rem;
