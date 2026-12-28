@@ -1,0 +1,50 @@
+# The zprov website, built by .github/workflows/pages.yml and served by
+# GitHub Pages. Preview it with: hugo server --source site
+baseURL = "https://groguelon.github.io/zprov/"
+locale = "en"
+title = "zprov"
+disableKinds = ["taxonomy", "term", "rss"]
+enableGitInfo = false
+
+[params]
+description = "Provision a macOS or Linux machine from a single YAML file, with checks, plans and diffs, templates, profiles and password-manager secrets. One static binary."
+repo = "https://github.com/GRoguelon/zprov"
+install = "curl -fsSL https://github.com/GRoguelon/zprov/releases/latest/download/install.sh | sh"
+
+[markup.goldmark.renderer]
+# Content is written by the maintainers; allow the odd <kbd> or <br>.
+unsafe = true
+
+[markup.highlight]
+noClasses = false
+
+[markup.tableOfContents]
+startLevel = 2
+endLevel = 3
+
+# Serve the repository's llms.txt at /llms.txt, where LLM tools look for it.
+[[module.mounts]]
+source = "../llms.txt"
+target = "static/llms.txt"
+
+[[module.mounts]]
+source = "static"
+target = "static"
+
+[menus]
+[[menus.main]]
+name = "Features"
+pageRef = "/features"
+weight = 1
+[[menus.main]]
+name = "Docs"
+pageRef = "/docs"
+weight = 2
+[[menus.main]]
+name = "Recipes"
+pageRef = "/recipes"
+weight = 3
+[[menus.main]]
+name = "GitHub"
+url = "https://github.com/GRoguelon/zprov"
+weight = 4

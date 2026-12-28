@@ -1,0 +1,17 @@
+<header class="site-header">
+  <div class="wrap">
+    <a class="logo" href="{{ "" | relURL }}">z<span>prov</span></a>
+    <nav class="site-nav" aria-label="Main">
+      {{- $current := . }}
+      {{- range site.Menus.main }}
+        {{- $entry := . }}
+        {{- with .Page }}
+        {{- $active := or (eq $current .) (and .Section (eq $current.Section .Section)) }}
+        <a href="{{ .RelPermalink }}"{{ if $active }} aria-current="page"{{ end }}>{{ $entry.Name }}</a>
+        {{- else }}
+        <a href="{{ if hasPrefix .URL "http" }}{{ .URL }}{{ else }}{{ .URL | relURL }}{{ end }}">{{ .Name }}</a>
+        {{- end }}
+      {{- end }}
+    </nav>
+  </div>
+</header>

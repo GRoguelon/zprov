@@ -1,0 +1,17 @@
+{{ define "main" }}
+{{- if .Section }}
+<div class="wrap docs">
+  {{ partial "sidebar.html" . }}
+  <article class="content">
+    {{ partial "article.html" . }}
+    {{ partial "pager.html" . }}
+  </article>
+</div>
+{{- else }}
+<div class="wrap">
+  <article class="content wide">
+    {{ partial "article.html" . }}
+  </article>
+</div>
+{{- end }}
+{{ end }}

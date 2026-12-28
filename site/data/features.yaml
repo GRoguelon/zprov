@@ -1,0 +1,14 @@
+# Feature cards on the home page. The features page (content/features.md)
+# describes each one in more detail.
+- title: Checks before it changes
+  text: Every action checks the machine first. Only what is out of sync changes, so applying twice is safe.
+- title: A plan with diffs
+  text: "`zprov plan` shows each step and every file diff, like OpenTofu, and never touches the machine."
+- title: One file, every platform
+  text: Per-platform package names and steps for Homebrew, apt, dnf, pacman, winget and Chocolatey, with WSL support.
+- title: Profiles and templates
+  text: Profiles extend each other; variables, facts and a small Jinja-like syntax fill in files and commands.
+- title: Secrets from your password manager
+  text: 1Password, Bitwarden, the macOS Keychain, libsecret or any command, fetched only when needed and masked everywhere.
+- title: One static binary
+  text: No runtime, no agent, no server. Install it with one command and it runs on any Linux distribution.
