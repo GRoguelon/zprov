@@ -8,7 +8,10 @@
 
 ## How to work
 
-1. Write `zprov.yaml`.
+1. Write `zprov.yaml`. Without `-f <path>` or `$ZPROV_FILE`, zprov uses
+   the first of `./zprov.yaml`, `./.zprov.yaml`, `~/.zprov.yaml` and
+   `~/.config/zprov/zprov.yaml` (or `$XDG_CONFIG_HOME/zprov/zprov.yaml`)
+   that exists, each also tried as `.yml`.
 2. Run `zprov validate`. It checks syntax, schema, profiles, template syntax,
    and every `vars.X` / `secrets.X` / `facts.X` reference, without touching
    the machine. Errors look like `zprov.yaml:12:7: message (did you mean 'x'?)`.
