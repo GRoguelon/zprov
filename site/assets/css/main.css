@@ -375,3 +375,15 @@ pre code { font-size: 0.85rem; }
   .sidebar li a { border-left: 0; padding: 0.2rem 0.5rem; }
   .sidebar li a[aria-current] { background: var(--bg-soft); border-radius: 4px; }
 }
+
+/* Language switch in the header */
+
+.lang-switch { display: flex; gap: 0.15rem; font-size: 0.85rem; font-weight: 600; }
+.lang-switch a {
+  color: var(--fg-soft);
+  text-decoration: none;
+  padding: 0.15rem 0.4rem;
+  border-radius: 4px;
+}
+.lang-switch a:hover { color: var(--fg); }
+.lang-switch a[aria-current] { color: var(--fg); background: var(--bg-soft); border: 1px solid var(--border); }

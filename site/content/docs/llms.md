@@ -6,7 +6,7 @@ weight: 70
 
 ## What llms.txt is
 
-[`llms.txt`](../../llms.txt) is the complete reference for `zprov.yaml`, in
+[`llms.txt`](/llms.txt) is the complete reference for `zprov.yaml`, in
 one plain-text file written for language models. It describes every
 top-level key, every action and its fields, platform selectors, variables,
 secrets and templates, with the rules zprov enforces, the YAML subset it

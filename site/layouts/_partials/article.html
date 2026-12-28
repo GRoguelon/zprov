@@ -4,5 +4,5 @@
 {{- end }}
 {{ .Content }}
 {{- with .File }}
-<p class="edit"><a href="{{ site.Params.repo }}/edit/main/site/content/{{ .Path }}">Edit this page on GitHub</a></p>
+<p class="edit"><a href="{{ site.Params.repo }}/edit/main/site/content/{{ .Path }}">{{ T "edit_page" }}</a></p>
 {{- end }}

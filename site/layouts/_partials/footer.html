@@ -1,15 +1,10 @@
 <footer class="site-footer">
   <div class="wrap">
-    <p class="credits">
-      zprov is free software under the
-      <a href="{{ site.Params.repo }}/blob/main/LICENSE">MIT license</a>,
-      made by <a href="https://groguelon.fr">Geoffrey Roguelon</a>.
-      Source on <a href="{{ site.Params.repo }}">GitHub</a>.
-    </p>
-    <div class="theme-switch" role="group" aria-label="Theme">
-      <button type="button" data-theme-choice="auto">Auto</button>
-      <button type="button" data-theme-choice="light">Light</button>
-      <button type="button" data-theme-choice="dark">Dark</button>
+    <p class="credits">{{ T "credits" (dict "repo" site.Params.repo) | safeHTML }}</p>
+    <div class="theme-switch" role="group" aria-label="{{ T "theme" }}">
+      <button type="button" data-theme-choice="auto">{{ T "theme_auto" }}</button>
+      <button type="button" data-theme-choice="light">{{ T "theme_light" }}</button>
+      <button type="button" data-theme-choice="dark">{{ T "theme_dark" }}</button>
     </div>
   </div>
 </footer>

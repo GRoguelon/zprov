@@ -74,6 +74,6 @@ packages come from winget or Chocolatey, and services use `sc.exe`; see
 
 ## Every field
 
-The [full reference](../../llms.txt) lists every field of every action, with
+The [full reference](/llms.txt) lists every field of every action, with
 its rules and the common mistakes. It's written so an LLM can produce a
 valid `zprov.yaml`, and it's just as useful for people.

@@ -1,26 +1,26 @@
 {{ define "main" }}
+{{- /* The text comes from the home page's front matter
+     (content/_index.<lang>.md); code samples that don't change between
+     languages stay here. */ -}}
+{{- $p := .Params }}
+{{- $block := dict "display" "block" }}
 <div class="wrap">
 
   <section class="hero">
     <div>
-      <h1>Every fresh machine, ready in one command.</h1>
-      <p class="lead">
-        zprov provisions a macOS, Linux or WSL machine from a single YAML file. It
-        checks every step first, shows you a plan with file diffs, and changes
-        only what is out of sync, so you can run it on every new AI sandbox,
-        dev container, CI runner or laptop.
-      </p>
+      <h1>{{ $p.hero.title }}</h1>
+      <p class="lead">{{ .RenderString $p.hero.lead }}</p>
       <div class="install">
         <code>{{ site.Params.install }}</code>
-        <button class="copy" type="button" data-copy="{{ site.Params.install }}">Copy</button>
+        <button class="copy" type="button" data-copy="{{ site.Params.install }}" data-copied="{{ T "copied" }}">{{ T "copy" }}</button>
       </div>
-      <p class="note">macOS, any Linux distribution and WSL; Windows is <a href="{{ "docs/install/#supported-platforms" | relURL }}">experimental</a>. Checks the download against <code>SHA256SUMS</code> and installs to <code>~/.local/bin</code>. <a href="{{ "docs/install/" | relURL }}">Other ways to install</a>.</p>
+      <p class="note">{{ .RenderString $p.hero.note }}</p>
       <div class="actions">
-        <a class="button primary" href="{{ "docs/quick-start/" | relURL }}">Get started</a>
-        <a class="button" href="{{ "recipes/" | relURL }}">Browse recipes</a>
+        <a class="button primary" href="{{ "docs/quick-start/" | relLangURL }}">{{ $p.hero.start }}</a>
+        <a class="button" href="{{ "recipes/" | relLangURL }}">{{ $p.hero.recipes }}</a>
       </div>
     </div>
-    <div class="terminal" role="img" aria-label="zprov apply showing a plan: three changes, one up to date, one skipped">
+    <div class="terminal" role="img" aria-label="{{ T "terminal_label" }}">
 <pre><span class="dim">$</span> zprov apply
 <span class="b">zprov</span> <span class="dim">· profile default · macos arm64, brew</span>
 
@@ -42,84 +42,50 @@ Apply 3 changes? [y/N]</pre>
   </section>
 
   <section class="section">
-    <h2>New environments are created all the time. They all start empty.</h2>
+    <h2>{{ $p.problem.title }}</h2>
     <div class="columns">
       <div>
-        <p>
-          An AI agent works in a sandbox created for one task and thrown away
-          after it. So does a dev container, a CI runner, a cloud VM. Before
-          anyone can do real work in it, it needs the same tools, dotfiles,
-          services and credentials as the last one.
-        </p>
-        <p>
-          The usual answer is a setup script. It grows, breaks the second time
-          it runs, and nobody can tell what it will do before it does it.
-          Configuration management tools solve that, but they are built for
-          fleets: an interpreter, modules and an inventory, to set up one
-          machine.
-        </p>
+        {{ .RenderString $block $p.problem.text }}
       </div>
       <div>
-        <p>With zprov, the setup is one <code>zprov.yaml</code> kept next to your code:</p>
+        <p>{{ .RenderString $p.problem.intro }}</p>
         <ul>
-          <li><strong>Safe to run on every start.</strong> Each action checks the machine first; applying the same file twice changes nothing the second time.</li>
-          <li><strong>No surprises.</strong> <code>zprov plan</code> shows every change, file diffs included, and never touches the machine.</li>
-          <li><strong>Nothing to install first.</strong> One static binary, no runtime, no agent, no server.</li>
-          <li><strong>Written by agents too.</strong> <a href="{{ "llms.txt" | relURL }}"><code>llms.txt</code></a> describes every field, so an LLM can write a valid file, and <code>zprov validate</code> catches what it gets wrong. <a href="{{ "docs/llms/" | relURL }}">Use with LLMs</a>.</li>
+          {{- range $p.problem.points }}
+          <li><strong>{{ .title }}</strong> {{ $.RenderString .text }}</li>
+          {{- end }}
         </ul>
       </div>
     </div>
   </section>
 
   <section class="section">
-    <h2>Made for AI sandboxes</h2>
+    <h2>{{ $p.sandbox.title }}</h2>
     <div class="columns">
       <div>
-        <p>
-          zprov is published as a
-          <a href="https://docs.docker.com/ai/sandboxes/">Docker Sandboxes</a>
-          kit. When the sandbox is created, before the agent starts, the kit
-          runs <code>zprov apply --yes</code> on the workspace's
-          <code>zprov.yaml</code> (or <code>zprov.yml</code>), so the agent
-          starts in a provisioned machine.
-        </p>
-        <p>
-          The agent is told zprov is there: after editing the file, it runs
-          <code>zprov validate</code>, <code>zprov plan</code>, then
-          <code>zprov apply -y</code> again.
-        </p>
-        <p><a href="{{ "recipes/ai-sandbox/" | relURL }}">Set up an AI sandbox →</a></p>
+        {{ .RenderString $block $p.sandbox.text }}
       </div>
       <div>
 {{ highlight `sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:latest` "sh" "" }}
-{{ highlight `# zprov.yaml, at the root of the workspace
-actions:
-  - install: [git, jq, ripgrep]
-
-  - run: curl -fsSL https://mise.run | sh
-    creates: ~/.local/bin/mise
-
-  - run: ~/.local/bin/mise install
-    skip_if: ~/.local/bin/mise ls --missing --quiet` "yaml" "" }}
+{{ highlight $p.sandbox.config "yaml" "" }}
       </div>
     </div>
   </section>
 
   <section class="section">
-    <h2>Features</h2>
+    <h2>{{ $p.features.title }}</h2>
     <div class="features">
-      {{- range hugo.Data.features }}
+      {{- range $p.features.items }}
       <div class="feature">
         <h3>{{ .title }}</h3>
-        <p>{{ .text | markdownify }}</p>
+        <p>{{ $.RenderString .text }}</p>
       </div>
       {{- end }}
     </div>
-    <p><a href="{{ "features/" | relURL }}">All features →</a></p>
+    <p>{{ .RenderString $p.features.more }}</p>
   </section>
 
   <section class="section">
-    <h2>Quick start</h2>
+    <h2>{{ $p.quickstart.title }}</h2>
     <div class="columns">
       <div>
 {{ highlight `vars:
@@ -138,11 +104,9 @@ actions:
     creates: ~/.local/bin/mise` "yaml" "" }}
       </div>
       <div>
-        <p>Write a <code>zprov.yaml</code>, then:</p>
-{{ highlight `zprov validate     # check the file; touches nothing
-zprov plan         # show what would change; changes nothing
-zprov apply        # show the plan, ask, then apply it` "sh" "" }}
-        <p><a class="button primary" href="{{ "docs/" | relURL }}">Read the docs</a></p>
+        <p>{{ .RenderString $p.quickstart.intro }}</p>
+{{ highlight $p.quickstart.commands "sh" "" }}
+        <p><a class="button primary" href="{{ "docs/" | relLangURL }}">{{ $p.quickstart.docs }}</a></p>
       </div>
     </div>
   </section>

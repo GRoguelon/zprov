@@ -3,9 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ if .IsHome }}{{ site.Title }}: provision any machine from one YAML file{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}</title>
+  <title>{{ if .IsHome }}{{ site.Title }}: {{ T "home_title" }}{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}</title>
   <meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ with .Summary }}{{ . | plainify | truncate 160 }}{{ else }}{{ site.Params.description }}{{ end }}{{ end }}">
   <link rel="canonical" href="{{ .Permalink }}">
+  {{- range .AllTranslations }}
+  <link rel="alternate" hreflang="{{ .Language.Locale }}" href="{{ .Permalink }}">
+  {{- end }}
+  {{- with .AllTranslations }}{{ if gt (len .) 1 }}
+  <link rel="alternate" hreflang="x-default" href="{{ (index (where . "Language.Lang" "en") 0).Permalink }}">
+  {{- end }}{{ end }}
   <link rel="icon" href="{{ "favicon.svg" | relURL }}" type="image/svg+xml">
   <meta property="og:title" content="{{ if .IsHome }}{{ site.Title }}{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}">
   <meta property="og:description" content="{{ with .Description }}{{ . }}{{ else }}{{ site.Params.description }}{{ end }}">
@@ -50,13 +56,13 @@
   </main>
   {{ partial "footer.html" . }}
   <script>
-    // Copy buttons: <button class="copy" data-copy="text">.
+    // Copy buttons: <button class="copy" data-copy="text" data-copied="label">.
     document.addEventListener("click", function (e) {
       var b = e.target.closest(".copy");
       if (!b || !navigator.clipboard) return;
       navigator.clipboard.writeText(b.dataset.copy).then(function () {
         var label = b.textContent;
-        b.textContent = "Copied";
+        b.textContent = b.dataset.copied || "Copied";
         setTimeout(function () { b.textContent = label; }, 1500);
       });
     });

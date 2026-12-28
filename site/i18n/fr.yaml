@@ -1,0 +1,17 @@
+# Interface text in French. Keep in step with i18n/en.yaml.
+home_title: "provisionnez n'importe quelle machine avec un fichier YAML"
+overview: "Présentation"
+previous: "Précédent"
+next: "Suivant"
+edit_page: "Modifier cette page sur GitHub"
+copy: "Copier"
+copied: "Copié"
+language: "Langue"
+theme: "Thème"
+theme_auto: "Auto"
+theme_light: "Clair"
+theme_dark: "Sombre"
+main_menu: "Principal"
+pages: "Pages"
+credits: 'zprov est un logiciel libre sous <a href="{{ .repo }}/blob/main/LICENSE">licence MIT</a>, créé par <a href="https://groguelon.fr">Geoffrey Roguelon</a>. Code source sur <a href="{{ .repo }}">GitHub</a>.'
+terminal_label: "zprov apply affichant un plan : trois modifications, une à jour, une ignorée"

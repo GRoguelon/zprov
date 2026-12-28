@@ -1,0 +1,10 @@
+{{- /* Links in Markdown. A destination starting with / is a file that
+     exists once for every language (/llms.txt, /changelog/): it resolves
+     against the site's root, not the page's language. Other relative links
+     stay relative, so they stay in the page's language. */ -}}
+{{- $href := .Destination }}
+{{- if and (hasPrefix $href "/") (not (hasPrefix $href "//")) }}
+  {{- $href = strings.TrimPrefix "/" $href | relURL }}
+{{- end -}}
+<a href="{{ $href | safeURL }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>
+{{- /* chomp */ -}}
