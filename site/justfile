@@ -1,0 +1,26 @@
+# Website tasks, run from the repository root as `just site <task>`.
+# Recipes run in site/, so hugo needs no --source.
+
+# Serve the website at http://localhost:1313/, rebuilding on change
+serve:
+    hugo server
+
+# Build the website as CI does (output in site/public/)
+build:
+    hugo --minify --gc --panicOnWarning
+
+# List English pages that are missing a translation (exits 1 if any)
+translations:
+    #!/bin/sh
+    missing=0
+    for page in $(find content -name '*.md' ! -name '*.es-mx.md' ! -name '*.fr.md' ! -name 'changelog.md' | sort); do
+        for lang in es-mx fr; do
+            translation="${page%.md}.$lang.md"
+            if [ ! -f "$translation" ]; then
+                echo "missing: $translation"
+                missing=1
+            fi
+        done
+    done
+    if [ "$missing" -eq 0 ]; then echo "every page is translated"; fi
+    exit "$missing"
