@@ -14,21 +14,22 @@
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --wide: 72rem;
   --narrow: 46rem;
-  color-scheme: light dark;
+  color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d1117;
-    --bg-soft: #151b23;
-    --fg: #e6edf3;
-    --fg-soft: #9198a1;
-    --border: #3d444d;
-    --accent: #3fb6a3;
-    --accent-fg: #0d1117;
-    --code-bg: #151b23;
-    --term-bg: #010409;
-  }
+/* The theme is data-theme on <html>: the visitor's choice from the toggle,
+   or else the system's (see the script in baseof.html). */
+:root[data-theme="dark"] {
+  --bg: #0d1117;
+  --bg-soft: #151b23;
+  --fg: #e6edf3;
+  --fg-soft: #9198a1;
+  --border: #3d444d;
+  --accent: #3fb6a3;
+  --accent-fg: #0d1117;
+  --code-bg: #151b23;
+  --term-bg: #010409;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -65,7 +66,23 @@ img { max-width: 100%; }
   text-decoration: none;
 }
 .logo span { color: var(--accent); }
+.header-end { display: flex; align-items: center; gap: 1rem; }
 .site-nav { display: flex; gap: 1.25rem; }
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--fg-soft);
+  cursor: pointer;
+}
+.theme-toggle:hover { color: var(--fg); background: var(--bg-soft); }
+.theme-toggle .icon-sun, [data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+[data-theme="dark"] .theme-toggle .icon-sun { display: block; }
 .site-nav a { color: var(--fg-soft); text-decoration: none; font-weight: 500; }
 .site-nav a:hover, .site-nav a[aria-current] { color: var(--fg); }
 
@@ -313,13 +330,11 @@ pre code { font-size: 0.85rem; }
 .kind[data-kind="Fixed"] { color: #0969da; border-color: #0969da; }
 .kind[data-kind="Removed"], .kind[data-kind="Deprecated"] { color: #cf222e; border-color: #cf222e; }
 .kind[data-kind="Security"] { color: #8250df; border-color: #8250df; }
-@media (prefers-color-scheme: dark) {
-  .kind[data-kind="Added"] { color: #3fb950; border-color: #3fb950; }
-  .kind[data-kind="Changed"] { color: #d29922; border-color: #d29922; }
-  .kind[data-kind="Fixed"] { color: #58a6ff; border-color: #58a6ff; }
-  .kind[data-kind="Removed"], .kind[data-kind="Deprecated"] { color: #f85149; border-color: #f85149; }
-  .kind[data-kind="Security"] { color: #a371f7; border-color: #a371f7; }
-}
+[data-theme="dark"] .kind[data-kind="Added"] { color: #3fb950; border-color: #3fb950; }
+[data-theme="dark"] .kind[data-kind="Changed"] { color: #d29922; border-color: #d29922; }
+[data-theme="dark"] .kind[data-kind="Fixed"] { color: #58a6ff; border-color: #58a6ff; }
+[data-theme="dark"] .kind[data-kind="Removed"], [data-theme="dark"] .kind[data-kind="Deprecated"] { color: #f85149; border-color: #f85149; }
+[data-theme="dark"] .kind[data-kind="Security"] { color: #a371f7; border-color: #a371f7; }
 
 .pager {
   display: flex;
@@ -338,6 +353,9 @@ pre code { font-size: 0.85rem; }
 /* Small screens */
 
 @media (max-width: 860px) {
+  .site-header .wrap { height: auto; min-height: 3.75rem; flex-wrap: wrap; padding-top: 0.6rem; padding-bottom: 0.6rem; }
+  .header-end { flex-wrap: wrap; gap: 0.75rem; }
+  .site-nav { flex-wrap: wrap; gap: 0.4rem 0.9rem; font-size: 0.95rem; }
   .hero, .columns { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
   .hero { padding-top: 2.5rem; }
   .docs { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }

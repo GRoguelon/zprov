@@ -11,6 +11,24 @@
   <meta property="og:description" content="{{ with .Description }}{{ . }}{{ else }}{{ site.Params.description }}{{ end }}">
   <meta property="og:type" content="website">
   <meta property="og:url" content="{{ .Permalink }}">
+  <script>
+    // Theme, set before the page is drawn: the visitor's choice from the
+    // header toggle, else the system's, which is then followed live.
+    (function () {
+      var root = document.documentElement;
+      var system = matchMedia("(prefers-color-scheme: dark)");
+      var saved = null;
+      try { saved = localStorage.getItem("theme"); } catch (e) {}
+      function apply(theme) { root.dataset.theme = theme; }
+      apply(saved === "light" || saved === "dark" ? saved : system.matches ? "dark" : "light");
+      system.addEventListener("change", function (e) {
+        var chosen = null;
+        try { chosen = localStorage.getItem("theme"); } catch (err) {}
+        if (!chosen) apply(e.matches ? "dark" : "light");
+      });
+    })();
+  </script>
+  <noscript><style>.theme-toggle { display: none; }</style></noscript>
   {{- $css := slice (resources.Get "css/main.css") (resources.Get "css/syntax.css") | resources.Concat "css/site.css" | minify | fingerprint }}
   <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
 </head>
@@ -31,6 +49,26 @@
         setTimeout(function () { b.textContent = label; }, 1500);
       });
     });
+
+    // Theme toggle in the header: switch, and remember the choice.
+    (function () {
+      var root = document.documentElement;
+      var button = document.querySelector(".theme-toggle");
+      if (!button) return;
+      function label() {
+        var next = root.dataset.theme === "dark" ? "light" : "dark";
+        button.setAttribute("aria-label", "Switch to " + next + " theme");
+        button.title = "Switch to " + next + " theme";
+      }
+      label();
+      button.addEventListener("click", function () {
+        var theme = root.dataset.theme === "dark" ? "light" : "dark";
+        root.dataset.theme = theme;
+        try { localStorage.setItem("theme", theme); } catch (e) {}
+        label();
+      });
+      new MutationObserver(label).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    })();
   </script>
 </body>
 </html>
