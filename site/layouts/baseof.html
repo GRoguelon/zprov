@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="{{ site.Language.Locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ if .IsHome }}{{ site.Title }}: {{ T "home_title" }}{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}</title>
+  <meta name="description" content="{{ with .Description }}{{ . }}{{ else }}{{ with .Summary }}{{ . | plainify | truncate 160 }}{{ else }}{{ site.Params.description }}{{ end }}{{ end }}">
+  <link rel="canonical" href="{{ .Permalink }}">
+  {{- range .AllTranslations }}
+  <link rel="alternate" hreflang="{{ .Language.Locale }}" href="{{ .Permalink }}">
+  {{- end }}
+  {{- with .AllTranslations }}{{ if gt (len .) 1 }}
+  <link rel="alternate" hreflang="x-default" href="{{ (index (where . "Language.Lang" "en") 0).Permalink }}">
+  {{- end }}{{ end }}
+  <link rel="icon" href="{{ "favicon.svg" | relURL }}" type="image/svg+xml">
+  <meta property="og:title" content="{{ if .IsHome }}{{ site.Title }}{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}">
+  <meta property="og:description" content="{{ with .Description }}{{ . }}{{ else }}{{ site.Params.description }}{{ end }}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{ .Permalink }}">
+  <script>
+    // Theme, set before the page is drawn. "auto" (the default) follows the
+    // system, live; "light" or "dark" is the visitor's choice from the
+    // footer, kept in localStorage.
+    (function () {
+      var root = document.documentElement;
+      var system = matchMedia("(prefers-color-scheme: dark)");
+      function choice() {
+        var c = null;
+        try { c = localStorage.getItem("theme"); } catch (e) {}
+        return c === "light" || c === "dark" ? c : "auto";
+      }
+      function apply() {
+        var c = choice();
+        root.dataset.theme = c === "auto" ? (system.matches ? "dark" : "light") : c;
+        root.dataset.themeMode = c;
+      }
+      window.zprovSetTheme = function (c) {
+        try {
+          if (c === "light" || c === "dark") localStorage.setItem("theme", c);
+          else localStorage.removeItem("theme");
+        } catch (e) {}
+        apply();
+      };
+      system.addEventListener("change", apply);
+      apply();
+    })();
+  </script>
+  <noscript><style>.theme-switch { display: none; }</style></noscript>
+  {{- $css := slice (resources.Get "css/main.css") (resources.Get "css/syntax.css") | resources.Concat "css/site.css" | minify | fingerprint }}
+  <link rel="stylesheet" href="{{ $css.RelPermalink }}" integrity="{{ $css.Data.Integrity }}">
+</head>
+<body>
+  {{ partial "header.html" . }}
+  <main>
+    {{ block "main" . }}{{ end }}
+  </main>
+  {{ partial "footer.html" . }}
+  <script>
+    // Copy buttons (layouts/_partials/command.html): copy data-copy, then
+    // show a check mark and the data-copied label for a moment.
+    document.addEventListener("click", function (e) {
+      var b = e.target.closest(".copy");
+      if (!b || !navigator.clipboard) return;
+      navigator.clipboard.writeText(b.dataset.copy).then(function () {
+        b.classList.add("copied");
+        b.setAttribute("aria-label", b.dataset.copied);
+        b.title = b.dataset.copied;
+        setTimeout(function () {
+          b.classList.remove("copied");
+          b.setAttribute("aria-label", b.dataset.label);
+          b.title = b.dataset.label;
+        }, 1500);
+      });
+    });
+
+    // Theme switch in the footer: Auto, Light or Dark.
+    (function () {
+      var root = document.documentElement;
+      var buttons = document.querySelectorAll("[data-theme-choice]");
+      function mark() {
+        buttons.forEach(function (b) {
+          b.setAttribute("aria-pressed", String(b.dataset.themeChoice === root.dataset.themeMode));
+        });
+      }
+      buttons.forEach(function (b) {
+        b.addEventListener("click", function () { window.zprovSetTheme(b.dataset.themeChoice); mark(); });
+      });
+      mark();
+    })();
+  </script>
+</body>
+</html>

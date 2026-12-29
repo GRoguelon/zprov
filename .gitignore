@@ -2,5 +2,10 @@
 zig-out/
 .zig-cache/
 
+# Hugo build outputs (site/)
+site/public/
+site/resources/_gen/
+site/.hugo_build.lock
+
 # Personal Claude Code settings
 .claude/settings.local.json

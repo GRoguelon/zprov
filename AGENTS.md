@@ -1,3 +1,36 @@
+## Website
+
+The website in `site/` (Hugo, published to GitHub Pages) documents zprov.
+It must always match the code.
+
+- A change people can see updates the website in the same pull request:
+  commands, options, configuration fields, actions, platforms,
+  installation, defaults, exit codes, limits. Update the page in
+  `site/content/docs/`, and the features page, home page
+  (`site/content/_index.md`) and recipes wherever they mention it.
+- The docs repeat the README and `llms.txt`. When either changes, make the
+  same change on the website, and the other way round.
+- The website is in English (the source), Spanish (Mexico) and French.
+  Every change to an English page is made in its translations in the same
+  pull request: `page.md` has `page.es-mx.md` and `page.fr.md` next to it.
+  Interface text is in `site/i18n/en.yaml`, `es-mx.yaml` and `fr.yaml`;
+  menus are in `site/hugo.toml`. The changelog page and `llms.txt` are
+  English only.
+- Translations follow `site/translate.md`: code, YAML blocks (comments
+  included), commands, file names and program output stay as in English;
+  prose, and prose `# comments` in shell examples, are translated. Keep
+  the explicit heading ids (`{#supported-platforms}`) that links rely on.
+- `just site translations` lists translations that are missing or older
+  than their English page; `just site translate` updates them with
+  `claude`, following `site/translate.md`. Review what it writes.
+- Recipes must stay valid: run `zprov validate` on every recipe's YAML you
+  add or change.
+- Build the site before committing: `just site build` (or
+  `hugo --source site --panicOnWarning`) must pass with no warnings.
+  Preview it with `just site serve` at http://localhost:1313/.
+- In the pull request body, list the website pages you updated, or say why
+  none needed to change.
+
 ## Git and GitHub
 
 ### Branches

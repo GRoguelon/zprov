@@ -1,0 +1,10 @@
+<footer class="site-footer">
+  <div class="wrap">
+    <p class="credits">{{ T "credits" (dict "repo" site.Params.repo) | safeHTML }}</p>
+    <div class="theme-switch" role="group" aria-label="{{ T "theme" }}">
+      <button type="button" data-theme-choice="auto">{{ T "theme_auto" }}</button>
+      <button type="button" data-theme-choice="light">{{ T "theme_light" }}</button>
+      <button type="button" data-theme-choice="dark">{{ T "theme_dark" }}</button>
+    </div>
+  </div>
+</footer>

@@ -1,0 +1,30 @@
+<header class="site-header">
+  <div class="wrap">
+    <a class="logo" href="{{ "" | relLangURL }}">z<span>prov</span></a>
+    <div class="header-end">
+    <nav class="site-nav" aria-label="{{ T "main_menu" }}">
+      {{- $current := . }}
+      {{- range site.Menus.main }}
+        {{- $entry := . }}
+        {{- with .Page }}
+        {{- $active := or (eq $current .) (and .Section (eq $current.Section .Section)) }}
+        <a href="{{ .RelPermalink }}"{{ if $active }} aria-current="page"{{ end }}>{{ $entry.Name }}</a>
+        {{- else }}
+        {{- $active := and (not (hasPrefix .URL "http")) (eq $current.RelPermalink (.URL | relURL)) }}
+        <a href="{{ if hasPrefix .URL "http" }}{{ .URL }}{{ else }}{{ .URL | relURL }}{{ end }}"{{ if $active }} aria-current="page"{{ end }}>{{ .Name }}</a>
+        {{- end }}
+      {{- end }}
+    </nav>
+    {{- /* Each language: this page in it, or its home page when this page
+         has no translation (the changelog is in English only). */}}
+    <nav class="lang-switch" aria-label="{{ T "language" }}">
+      {{- range site.Home.AllTranslations }}
+        {{- $lang := .Language }}
+        {{- $target := . }}
+        {{- range $current.AllTranslations }}{{ if eq .Language.Lang $lang.Lang }}{{ $target = . }}{{ end }}{{ end }}
+        <a href="{{ $target.RelPermalink }}" hreflang="{{ $lang.Locale }}" lang="{{ $lang.Locale }}" title="{{ $lang.Label }}"{{ if eq $lang.Lang site.Language.Lang }} aria-current="true"{{ end }}>{{ index (split $lang.Lang "-") 0 | upper }}</a>
+      {{- end }}
+    </nav>
+    </div>
+  </div>
+</header>

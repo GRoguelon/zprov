@@ -1,0 +1,20 @@
+{{- /* Previous and next pages in the section, in sidebar order: the
+     section page first, then its pages by weight. */ -}}
+{{- $section := .CurrentSection }}
+{{- $order := slice $section | append $section.Pages.ByWeight }}
+{{- $i := -1 }}
+{{- range $k, $p := $order }}{{ if eq $p $ }}{{ $i = $k }}{{ end }}{{ end }}
+{{- if ge $i 0 }}
+<nav class="pager" aria-label="{{ T "pages" }}">
+  {{- if gt $i 0 }}
+  {{- with index $order (sub $i 1) }}
+  <a class="prev" href="{{ .RelPermalink }}"><small>{{ T "previous" }}</small>{{ if eq . $section }}{{ T "overview" }}{{ else }}{{ .LinkTitle }}{{ end }}</a>
+  {{- end }}
+  {{- end }}
+  {{- if lt (add $i 1) (len $order) }}
+  {{- with index $order (add $i 1) }}
+  <a class="next" href="{{ .RelPermalink }}"><small>{{ T "next" }}</small>{{ .LinkTitle }}</a>
+  {{- end }}
+  {{- end }}
+</nav>
+{{- end }}

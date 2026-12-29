@@ -1,0 +1,17 @@
+# Interface text in Spanish (Mexico). Keep in step with i18n/en.yaml.
+home_title: "aprovisiona cualquier máquina desde un archivo YAML"
+overview: "Introducción"
+previous: "Anterior"
+next: "Siguiente"
+edit_page: "Edita esta página en GitHub"
+copy: "Copiar"
+copied: "Copiado"
+language: "Idioma"
+theme: "Tema"
+theme_auto: "Auto"
+theme_light: "Claro"
+theme_dark: "Oscuro"
+main_menu: "Principal"
+pages: "Páginas"
+credits: 'zprov es software libre bajo la <a href="{{ .repo }}/blob/main/LICENSE">licencia MIT</a>, creado por <a href="https://groguelon.fr">Geoffrey Roguelon</a>. Código fuente en <a href="{{ .repo }}">GitHub</a>.'
+terminal_label: "zprov apply mostrando un plan: tres cambios, uno al día, uno omitido"

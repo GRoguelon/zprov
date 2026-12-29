@@ -1,0 +1,18 @@
+# Interface text. Page text lives in content/; the home page's text is in
+# content/_index.<lang>.md. Keep i18n/es-mx.yaml and i18n/fr.yaml in step.
+home_title: "provision any machine from one YAML file"
+overview: "Overview"
+previous: "Previous"
+next: "Next"
+edit_page: "Edit this page on GitHub"
+copy: "Copy"
+copied: "Copied"
+language: "Language"
+theme: "Theme"
+theme_auto: "Auto"
+theme_light: "Light"
+theme_dark: "Dark"
+main_menu: "Main"
+pages: "Pages"
+credits: 'zprov is free software under the <a href="{{ .repo }}/blob/main/LICENSE">MIT license</a>, made by <a href="https://groguelon.fr">Geoffrey Roguelon</a>. Source on <a href="{{ .repo }}">GitHub</a>.'
+terminal_label: "zprov apply showing a plan: three changes, one up to date, one skipped"

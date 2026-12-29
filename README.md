@@ -9,6 +9,8 @@ packages, writes and edits files, runs commands and manages services, with
 templates, per-platform overrides, profiles that extend each other, and
 secrets fetched from your password manager. It ships as one static binary.
 
+Website, docs and recipes: <https://zprov.groguelon.fr/>
+
 ```
 $ zprov apply
 zprov · profile default · macos arm64, brew

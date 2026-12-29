@@ -1,0 +1,17 @@
+{{ define "main" }}
+<div class="wrap docs">
+  {{ partial "sidebar.html" . }}
+  <article class="content">
+    {{ partial "article.html" . }}
+    <ul class="cards">
+      {{- range .Pages.ByWeight }}
+      <li>
+        <a href="{{ .RelPermalink }}"><strong>{{ .LinkTitle }}</strong>
+        {{- with .Description }}<span>{{ . }}</span>{{ end }}</a>
+      </li>
+      {{- end }}
+    </ul>
+    {{ partial "pager.html" . }}
+  </article>
+</div>
+{{ end }}

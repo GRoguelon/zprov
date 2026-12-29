@@ -1,0 +1,129 @@
+# The zprov website, built by .github/workflows/pages.yml and served by
+# GitHub Pages. Preview it with: hugo server --source site
+baseURL = "https://zprov.groguelon.fr/"
+title = "zprov"
+disableKinds = ["taxonomy", "term", "rss"]
+enableGitInfo = false
+
+[params]
+repo = "https://github.com/GRoguelon/zprov"
+install = "curl -fsSL https://github.com/GRoguelon/zprov/releases/latest/download/install.sh | sh"
+
+[markup.goldmark.renderer]
+# Content is written by the maintainers; allow the odd <kbd> or <br>.
+unsafe = true
+
+[markup.highlight]
+noClasses = false
+
+[markup.tableOfContents]
+startLevel = 2
+endLevel = 3
+
+# Serve the repository's llms.txt at /llms.txt, where LLM tools look for it.
+[[module.mounts]]
+source = "../llms.txt"
+target = "static/llms.txt"
+
+[[module.mounts]]
+source = "static"
+target = "static"
+
+# The changelog page (layouts/changelog.html) is built from the repository's
+# CHANGELOG.md, the only place releases are written down.
+[[module.mounts]]
+source = "../CHANGELOG.md"
+target = "assets/changelog.md"
+
+[[module.mounts]]
+source = "assets"
+target = "assets"
+
+# English is the source, served at the root. The other languages are
+# translations under /es-mx/ and /fr/; every page except the changelog
+# exists in all three (see AGENTS.md).
+defaultContentLanguage = "en"
+defaultContentLanguageInSubdir = false
+
+[languages.en]
+locale = "en-US"
+label = "English"
+weight = 1
+[languages.en.params]
+description = "Provision a macOS, Linux or WSL machine from a single YAML file, with checks, plans and diffs, templates, profiles and password-manager secrets. One static binary."
+[[languages.en.menus.main]]
+name = "Features"
+pageRef = "/features"
+weight = 1
+[[languages.en.menus.main]]
+name = "Docs"
+pageRef = "/docs"
+weight = 2
+[[languages.en.menus.main]]
+name = "Recipes"
+pageRef = "/recipes"
+weight = 3
+[[languages.en.menus.main]]
+name = "Changelog"
+pageRef = "/changelog"
+weight = 4
+[[languages.en.menus.main]]
+name = "GitHub"
+url = "https://github.com/GRoguelon/zprov"
+weight = 5
+
+[languages.es-mx]
+locale = "es-MX"
+label = "Español (México)"
+weight = 2
+[languages.es-mx.params]
+description = "Aprovisiona una máquina macOS, Linux o WSL desde un solo archivo YAML, con verificaciones, planes con diffs, plantillas, perfiles y secretos de tu gestor de contraseñas. Un solo binario estático."
+[[languages.es-mx.menus.main]]
+name = "Funciones"
+pageRef = "/features"
+weight = 1
+[[languages.es-mx.menus.main]]
+name = "Documentación"
+pageRef = "/docs"
+weight = 2
+[[languages.es-mx.menus.main]]
+name = "Recetas"
+pageRef = "/recipes"
+weight = 3
+# The changelog is in English only.
+[[languages.es-mx.menus.main]]
+name = "Cambios"
+url = "changelog/"
+weight = 4
+[[languages.es-mx.menus.main]]
+name = "GitHub"
+url = "https://github.com/GRoguelon/zprov"
+weight = 5
+
+[languages.fr]
+locale = "fr-FR"
+label = "Français"
+weight = 3
+[languages.fr.params]
+description = "Provisionnez une machine macOS, Linux ou WSL à partir d'un seul fichier YAML, avec vérifications, plans et diffs, modèles, profils et secrets de votre gestionnaire de mots de passe. Un seul binaire statique."
+[[languages.fr.menus.main]]
+name = "Fonctionnalités"
+pageRef = "/features"
+weight = 1
+[[languages.fr.menus.main]]
+name = "Documentation"
+pageRef = "/docs"
+weight = 2
+[[languages.fr.menus.main]]
+name = "Recettes"
+pageRef = "/recipes"
+weight = 3
+# The changelog is in English only.
+[[languages.fr.menus.main]]
+name = "Journal des modifications"
+url = "changelog/"
+weight = 4
+[[languages.fr.menus.main]]
+name = "GitHub"
+url = "https://github.com/GRoguelon/zprov"
+weight = 5

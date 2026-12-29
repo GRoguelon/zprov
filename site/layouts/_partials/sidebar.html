@@ -1,0 +1,12 @@
+{{- /* Pages of the current section (docs or recipes), by weight. */ -}}
+{{- $section := .CurrentSection }}
+{{- $current := . }}
+<nav class="sidebar" aria-label="{{ $section.Title }}">
+  <h2>{{ $section.Title }}</h2>
+  <ul>
+    <li><a href="{{ $section.RelPermalink }}"{{ if eq $current $section }} aria-current="page"{{ end }}>{{ T "overview" }}</a></li>
+    {{- range $section.Pages.ByWeight }}
+    <li><a href="{{ .RelPermalink }}"{{ if eq $current . }} aria-current="page"{{ end }}>{{ .LinkTitle }}</a></li>
+    {{- end }}
+  </ul>
+</nav>
