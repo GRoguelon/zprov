@@ -16,14 +16,18 @@ It must always match the code.
   Interface text is in `site/i18n/en.yaml`, `es-mx.yaml` and `fr.yaml`;
   menus are in `site/hugo.toml`. The changelog page and `llms.txt` are
   English only.
-- In translations, code, YAML, commands, file names and program output
-  stay as in English; only prose and `# comments` are translated. Keep the
-  explicit heading ids (`{#supported-platforms}`) that links rely on.
+- Translations follow `site/translate.md`: code, YAML blocks (comments
+  included), commands, file names and program output stay as in English;
+  prose, and prose `# comments` in shell examples, are translated. Keep
+  the explicit heading ids (`{#supported-platforms}`) that links rely on.
+- `just site translations` lists translations that are missing or older
+  than their English page; `just site translate` updates them with
+  `claude`, following `site/translate.md`. Review what it writes.
 - Recipes must stay valid: run `zprov validate` on every recipe's YAML you
   add or change.
-- Build the site before committing: `hugo --source site --panicOnWarning`
-  must pass with no warnings. Preview it with `hugo server --source site`
-  at http://localhost:1313/.
+- Build the site before committing: `just site build` (or
+  `hugo --source site --panicOnWarning`) must pass with no warnings.
+  Preview it with `just site serve` at http://localhost:1313/.
 - In the pull request body, list the website pages you updated, or say why
   none needed to change.
 
