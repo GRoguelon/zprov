@@ -16,7 +16,8 @@ build:
 # List translations that are missing or out of date (exits 1 if any)
 translations:
     #!/bin/sh
-    pending=$({{ just_executable() }} --justfile {{ justfile() }} _pending)
+    set -eu
+    pending=$({{ just_executable() }} --justfile {{ source_file() }} _pending)
     if [ -z "$pending" ]; then echo "every translation is up to date"; exit 0; fi
     echo "$pending" | while read -r lang page reason; do
         echo "${page%.md}.$lang.md: $reason"
@@ -31,7 +32,7 @@ translate *pages:
     # you defined for it (flags, a config dir) applies.
     usershell="${SHELL:-/bin/sh}"
     "$usershell" -ic 'command -v claude' >/dev/null 2>&1 || { echo "claude is not installed: https://claude.com/claude-code" >&2; exit 1; }
-    pending=$({{ just_executable() }} --justfile {{ justfile() }} _pending {{ pages }})
+    pending=$({{ just_executable() }} --justfile {{ source_file() }} _pending {{ pages }})
     if [ -z "$pending" ]; then echo "nothing to translate"; exit 0; fi
     for lang in {{ languages }}; do
         files=$(echo "$pending" | awk -v l="$lang" '$1 == l { print $2 }')
@@ -47,7 +48,7 @@ translate *pages:
             {{ if translate_model != "" { "--model " + translate_model } else { "" } }}
     done
     hugo --panicOnWarning --quiet --renderToMemory
-    {{ just_executable() }} --justfile {{ justfile() }} translations
+    {{ just_executable() }} --justfile {{ source_file() }} translations
 
 # Print "language page reason" for each translation to (re)write
 [private]
