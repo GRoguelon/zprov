@@ -23,17 +23,17 @@
       "Bash(git add *)",
       "Bash(git commit *)"
     ],
-    "ask": [
-      "Bash(./zig-out/bin/zprov apply*)",
-      "Bash(./zig-out/bin/zprov secrets*)",
-      "Bash(zig build run*apply*)",
-      "Bash(git push*)"
-    ],
     "deny": [
       "Bash(git push --force*)",
       "Bash(git push -f*)",
       "Bash(git reset --hard*)",
       "Bash(git rebase*)"
+    ],
+    "ask": [
+      "Bash(./zig-out/bin/zprov apply*)",
+      "Bash(./zig-out/bin/zprov secrets*)",
+      "Bash(zig build run*apply*)",
+      "Bash(git push*)"
     ]
   },
   "hooks": {
@@ -49,5 +49,8 @@
         ]
       }
     ]
+  },
+  "enabledPlugins": {
+    "zig-lsp@local-tools": true
   }
 }
