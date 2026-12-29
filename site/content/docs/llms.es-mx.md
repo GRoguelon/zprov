@@ -20,7 +20,7 @@ cloud-init) se equivoca. `llms.txt` le da el formato exacto. Es igual de
 
 ## Dónde encontrarlo
 
-- En este sitio: <https://groguelon.github.io/zprov/llms.txt>
+- En este sitio: <https://zprov.groguelon.fr/llms.txt>
 - En el repositorio: [`llms.txt`](https://github.com/GRoguelon/zprov/blob/main/llms.txt)
 - En cada archivo de release, junto al binario `zprov`.
 
@@ -33,7 +33,7 @@ Dale el archivo al asistente, adjuntándolo, pegándolo o dándole la URL si
 puede leer la web, y luego describe la máquina que quieres:
 
 ```text
-Read https://groguelon.github.io/zprov/llms.txt, then write a zprov.yaml
+Read https://zprov.groguelon.fr/llms.txt, then write a zprov.yaml
 that installs git, jq and ripgrep, writes my ~/.gitconfig with my name and
 email as variables, and installs mise unless it's already there. It must
 work on macOS with Homebrew and on Ubuntu.
@@ -62,7 +62,7 @@ después de cada cambio:
 ```markdown
 ## Machine setup
 The environment is described in zprov.yaml (reference:
-https://groguelon.github.io/zprov/llms.txt). After changing it, run
+https://zprov.groguelon.fr/llms.txt). After changing it, run
 `zprov validate`, then `zprov plan`, then `zprov apply -y`.
 ```
 

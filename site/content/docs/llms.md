@@ -19,7 +19,7 @@ reference for people.
 
 ## Where to find it
 
-- On this site: <https://groguelon.github.io/zprov/llms.txt>
+- On this site: <https://zprov.groguelon.fr/llms.txt>
 - In the repository: [`llms.txt`](https://github.com/GRoguelon/zprov/blob/main/llms.txt)
 - In every release archive, next to the `zprov` binary.
 
@@ -32,7 +32,7 @@ Give the assistant the file, by attaching it, pasting it, or giving the URL
 to an assistant that can read the web, then describe the machine you want:
 
 ```text
-Read https://groguelon.github.io/zprov/llms.txt, then write a zprov.yaml
+Read https://zprov.groguelon.fr/llms.txt, then write a zprov.yaml
 that installs git, jq and ripgrep, writes my ~/.gitconfig with my name and
 email as variables, and installs mise unless it's already there. It must
 work on macOS with Homebrew and on Ubuntu.
@@ -60,7 +60,7 @@ instructions (`AGENTS.md`, `CLAUDE.md` or similar), and ask it to run
 ```markdown
 ## Machine setup
 The environment is described in zprov.yaml (reference:
-https://groguelon.github.io/zprov/llms.txt). After changing it, run
+https://zprov.groguelon.fr/llms.txt). After changing it, run
 `zprov validate`, then `zprov plan`, then `zprov apply -y`.
 ```
 

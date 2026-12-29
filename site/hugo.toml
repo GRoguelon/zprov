@@ -1,6 +1,6 @@
 # The zprov website, built by .github/workflows/pages.yml and served by
 # GitHub Pages. Preview it with: hugo server --source site
-baseURL = "https://groguelon.github.io/zprov/"
+baseURL = "https://zprov.groguelon.fr/"
 title = "zprov"
 disableKinds = ["taxonomy", "term", "rss"]
 enableGitInfo = false
