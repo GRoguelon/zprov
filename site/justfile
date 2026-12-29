@@ -1,6 +1,10 @@
 # Website tasks, run from the repository root as `just site <task>`.
 # Recipes run in site/, so hugo needs no --source.
 
+languages := "es-mx fr"
+# Model for `translate`; empty means claude's default.
+translate_model := env("ZPROV_TRANSLATE_MODEL", "")
+
 # Serve the website at http://localhost:1313/, rebuilding on change
 serve:
     hugo server
@@ -9,18 +13,62 @@ serve:
 build:
     hugo --minify --gc --panicOnWarning
 
-# List English pages that are missing a translation (exits 1 if any)
+# List translations that are missing or out of date (exits 1 if any)
 translations:
     #!/bin/sh
-    missing=0
-    for page in $(find content -name '*.md' ! -name '*.es-mx.md' ! -name '*.fr.md' ! -name 'changelog.md' | sort); do
-        for lang in es-mx fr; do
+    pending=$({{ just_executable() }} --justfile {{ justfile() }} _pending)
+    if [ -z "$pending" ]; then echo "every translation is up to date"; exit 0; fi
+    echo "$pending" | while read -r lang page reason; do
+        echo "${page%.md}.$lang.md: $reason"
+    done
+    exit 1
+
+# Translate pages with claude: the pending ones, or the English pages given (content/…)
+translate *pages:
+    #!/bin/sh
+    set -eu
+    # claude runs through your interactive shell, so an alias or function
+    # you defined for it (flags, a config dir) applies.
+    usershell="${SHELL:-/bin/sh}"
+    "$usershell" -ic 'command -v claude' >/dev/null 2>&1 || { echo "claude is not installed: https://claude.com/claude-code" >&2; exit 1; }
+    pending=$({{ just_executable() }} --justfile {{ justfile() }} _pending {{ pages }})
+    if [ -z "$pending" ]; then echo "nothing to translate"; exit 0; fi
+    for lang in {{ languages }}; do
+        files=$(echo "$pending" | awk -v l="$lang" '$1 == l { print $2 }')
+        [ -n "$files" ] || continue
+        echo "Translating into $lang:"; echo "$files" | sed 's/^/  /'
+        prompt="$(cat translate.md)
+
+    Translate these English pages into $lang (write content/…/<page>.$lang.md next to each):
+    $files"
+        "$usershell" -ic 'claude "$@"' claude -p "$prompt" \
+            --permission-mode acceptEdits \
+            --allowedTools Read Edit Write Glob Grep \
+            {{ if translate_model != "" { "--model " + translate_model } else { "" } }}
+    done
+    hugo --panicOnWarning --quiet --renderToMemory
+    {{ just_executable() }} --justfile {{ justfile() }} translations
+
+# Print "language page reason" for each translation to (re)write
+[private]
+_pending *pages:
+    #!/bin/sh
+    # A translation is pending when it is missing, when its English page has
+    # uncommitted changes, or when the English page was committed after it.
+    if [ -n "{{ pages }}" ]; then list="{{ pages }}"; else
+        list=$(find content -name '*.md' ! -name '*.es-mx.md' ! -name '*.fr.md' ! -name 'changelog.md' | sort)
+    fi
+    for page in $list; do
+        [ -f "$page" ] || { echo "no such page: $page" >&2; exit 1; }
+        changed=$(git status --porcelain -- "$page")
+        english=$(git log -1 --format=%ct -- "$page")
+        for lang in {{ languages }}; do
             translation="${page%.md}.$lang.md"
-            if [ ! -f "$translation" ]; then
-                echo "missing: $translation"
-                missing=1
+            if [ -n "{{ pages }}" ]; then echo "$lang $page requested"
+            elif [ ! -f "$translation" ]; then echo "$lang $page missing"
+            elif [ -n "$changed" ]; then echo "$lang $page English page has uncommitted changes"
+            elif [ -n "$english" ] && [ "$english" -gt "$(git log -1 --format=%ct -- "$translation" || echo 0)" ]; then
+                echo "$lang $page English page changed since the translation"
             fi
         done
     done
-    if [ "$missing" -eq 0 ]; then echo "every page is translated"; fi
-    exit "$missing"
