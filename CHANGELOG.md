@@ -9,6 +9,8 @@ A release is published from the section whose heading matches the pushed tag
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-28
+
 ### Added
 
 - Shell completion for fish: `zprov completion fish`. Like bash and zsh, it

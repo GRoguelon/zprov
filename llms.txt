@@ -3,12 +3,15 @@
 > zprov provisions a macOS or Linux machine from one YAML file
 > (`zprov.yaml`). It runs an ordered list of actions, checking each one first
 > and changing only what is out of sync. This file is the complete reference
-> for writing that YAML for zprov 0.4. Follow it exactly: zprov rejects
+> for writing that YAML for zprov 0.5. Follow it exactly: zprov rejects
 > unknown keys, and its YAML parser is a strict subset of YAML.
 
 ## How to work
 
-1. Write `zprov.yaml`.
+1. Write `zprov.yaml`. Without `-f <path>` or `$ZPROV_FILE`, zprov uses
+   the first of `./zprov.yaml`, `./.zprov.yaml`, `~/.zprov.yaml` and
+   `~/.config/zprov/zprov.yaml` (or `$XDG_CONFIG_HOME/zprov/zprov.yaml`)
+   that exists, each also tried as `.yml`.
 2. Run `zprov validate`. It checks syntax, schema, profiles, template syntax,
    and every `vars.X` / `secrets.X` / `facts.X` reference, without touching
    the machine. Errors look like `zprov.yaml:12:7: message (did you mean 'x'?)`.

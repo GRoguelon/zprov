@@ -31,17 +31,26 @@ Apply 3 changes? [y/N]
 
 ## Install
 
-On Debian or Ubuntu, install the latest `.deb` package:
+On macOS, any Linux distribution and WSL, install the latest release with:
+
+```sh
+curl -fsSL https://github.com/GRoguelon/zprov/releases/latest/download/install.sh | sh
+```
+
+It downloads the binary for your platform, checks it against the release's
+`SHA256SUMS`, installs it as `~/.local/bin/zprov` and runs `zprov version`.
+Run it again to upgrade. Make sure `~/.local/bin` is on your `PATH`. To
+read the script first, download
+[`install.sh`](../../releases/latest/download/install.sh) and run
+`sh install.sh`.
+
+### Other ways to install
+
+On Debian or Ubuntu, you can instead install the `.deb` package, so apt
+manages zprov:
 
 ```sh
 f=$(mktemp --suffix=.deb) && curl -fsSL -o "$f" "https://github.com/GRoguelon/zprov/releases/latest/download/zprov_$(dpkg --print-architecture).deb" && chmod 644 "$f" && sudo apt install -y "$f"; rm -f "$f"
-```
-
-On macOS or any other Linux distribution, this installs the latest binary to
-`~/.local/bin` after checking it against `SHA256SUMS`:
-
-```sh
-( repo=GRoguelon/zprov; tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest"); tag=${tag##*/}; v=${tag#v}; t=$(uname -m | sed 's/arm64/aarch64/')-$(uname -s | tr '[:upper:]' '[:lower:]' | sed 's/darwin/macos/'); f="zprov-$v-$t.tar.gz"; u="https://github.com/$repo/releases/download/$tag"; d=$(mktemp -d) && cd "$d" && curl -fsSL -O "$u/$f" -O "$u/SHA256SUMS" && grep " $f\$" SHA256SUMS | if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi && tar -xzf "$f" && mkdir -p ~/.local/bin && install -m 0755 "zprov-$v-$t/zprov" ~/.local/bin/zprov && cd / && rm -rf "$d" && ~/.local/bin/zprov version )
 ```
 
 Or download the archive for your platform from the
@@ -58,7 +67,7 @@ binary on your `PATH`:
 | macOS Apple silicon | `zprov-<version>-aarch64-macos.tar.gz` |
 
 ```sh
-version=0.4.2 target=aarch64-macos
+version=0.5.0 target=aarch64-macos
 tar -xzf "zprov-$version-$target.tar.gz"
 install -m 0755 "zprov-$version-$target/zprov" ~/.local/bin/zprov
 zprov version
@@ -70,7 +79,7 @@ On Windows, unzip the archive and put `zprov.exe` in a directory on your
 `PATH`:
 
 ```powershell
-$version = "0.4.2"; $target = "x86_64-windows"
+$version = "0.5.0"; $target = "x86_64-windows"
 Expand-Archive "zprov-$version-$target.zip" -DestinationPath .
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\zprov" | Out-Null
 Copy-Item "zprov-$version-$target\zprov.exe" "$env:LOCALAPPDATA\Programs\zprov\"
@@ -118,7 +127,7 @@ zprov is published as a [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/
 kit that adds `zprov` to a sandbox:
 
 ```sh
-sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:0.4.2
+sbx run claude --kit ghcr.io/groguelon/sbx-kit-zprov:0.5.0
 ```
 
 Each tag installs its own zprov version (`latest` follows the newest
@@ -384,7 +393,7 @@ Pass a secret to a command on stdin so it stays out of the process list:
 It's written so an LLM can produce a valid `zprov.yaml`, and it's just as
 useful as a reference for people.
 
-## Limits in v0.4
+## Limits in v0.5
 
 - On Windows: no file modes or owners, no per-user services.
 - No package upgrades or version pinning, no `include:`, no tags, no change
